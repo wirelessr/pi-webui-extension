@@ -47,7 +47,7 @@ export function splitMessage(text, max = MAX_MESSAGE) {
  * @returns {{cmd: string, args: string} | null} null when text is not a command
  */
 export function parseCommand(text) {
-  const m = (text ?? "").trim().match(/^\/([A-Za-z_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+  const m = (text ?? "").trim().match(/^\/([A-Za-z0-9_-]+)(?:@\w+)?(?:\s+([\s\S]*))?$/);
   if (!m) return null;
   return { cmd: m[1].toLowerCase(), args: (m[2] ?? "").trim() };
 }

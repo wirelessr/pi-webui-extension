@@ -56,6 +56,7 @@ describe("parseCommand", () => {
     { text: "/new ~/proj", expected: { cmd: "new", args: "~/proj" } },
     { text: "/NEW@MyBot  /tmp/x ", expected: { cmd: "new", args: "/tmp/x" } },
     { text: "/rename two words", expected: { cmd: "rename", args: "two words" } },
+    { text: "/code-review x", expected: { cmd: "code-review", args: "x" } },
     { text: "plain text", expected: null },
     { text: "see /sessions", expected: null },
     { text: "", expected: null },

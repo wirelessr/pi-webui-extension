@@ -30,6 +30,9 @@ then start again. Run exactly one instance per token (a second poller gets 409).
   reply is prefixed with `[session name]` when the turn finishes. If the session is already busy, the text is injected as a steer.
 - `/sessions` pick a session, `/new [cwd]`, `/status`, `/stop`, `/rename <name>`,
   `/kill` (asks for confirmation).
+- `/<name>` that is not a bot command is forwarded to the session when it
+  matches a prompt template (`/turbo`) or a skill (`/wiki` becomes `/skill:wiki`);
+  anything else replies `Unknown command`. `/skill:<name> ...` goes through as text.
 - With exactly one live session and nothing selected, that session is used.
 
 ## Tests

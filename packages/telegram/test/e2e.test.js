@@ -113,6 +113,7 @@ function createStubBridge() {
     const path = req.url.split("?")[0];
     if (path === "/api/status") return sendJson(res, { busy: s.busy, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
     if (path === "/api/history") return sendJson(res, { history: s.history });
+    if (path === "/api/commands") return sendJson(res, { commands: [{ name: "turbo", source: "prompt" }, { name: "skill:wiki", source: "skill" }, { name: "skill:code-review", source: "skill" }] });
     if (path === "/api/steer") {
       s.steers.push(await readBody(req));
       return sendJson(res, { ok: true });
@@ -288,6 +289,44 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
     assert.match(m.params.text, /Injected into the running turn/);
     assert.deepEqual(bridge.steers.at(-1), { message: "also check hidden files" });
     assert.equal(bridge.prompts.length, prompts);
+    bridge.busy = false;
+  });
+
+  test("a /name matching a prompt template is forwarded to the session", async () => {
+    bridge.script = async (emit) => {
+      emit({ type: "done", text: "ok" });
+    };
+    const mark = tg.mark();
+    tg.say("/turbo@somebot do X\nthen Y");
+    await until(() => bridge.prompts.at(-1)?.message?.startsWith("/turbo"), "template forwarded");
+    assert.deepEqual(bridge.prompts.at(-1), { message: "/turbo do X\nthen Y" });
+    await until(() => tg.messages(mark).some((m) => m.params.text.includes("ok")), "reply");
+  });
+
+  test("a bare /skillname (hyphens allowed) is forwarded as /skill:name", async () => {
+    bridge.script = async (emit) => {
+      emit({ type: "done", text: "ok" });
+    };
+    let mark = tg.mark();
+    tg.say("/code-review PR 12");
+    await until(() => tg.messages(mark).some((m) => m.params.text.includes("ok")), "reply to /code-review");
+    assert.deepEqual(bridge.prompts.at(-1), { message: "/skill:code-review PR 12" });
+    mark = tg.mark();
+    tg.say("/wiki");
+    await until(() => tg.messages(mark).some((m) => m.params.text.includes("ok")), "reply to /wiki");
+    assert.deepEqual(bridge.prompts.at(-1), { message: "/skill:wiki" });
+  });
+
+  test("an unknown /command is rejected and not sent to the session, even when busy", async () => {
+    bridge.busy = true;
+    const prompts = bridge.prompts.length;
+    const steers = bridge.steers.length;
+    const mark = tg.mark();
+    tg.say("/stauts");
+    const m = await until(() => tg.messages(mark)[0], "unknown reply");
+    assert.match(m.params.text, /Unknown command \/stauts/);
+    assert.equal(bridge.prompts.length, prompts);
+    assert.equal(bridge.steers.length, steers);
     bridge.busy = false;
   });
 

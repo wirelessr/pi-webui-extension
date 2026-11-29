@@ -295,6 +295,20 @@ async function handleText(text) {
   runTurn(session, text); // not awaited: the poll loop must stay free for /stop
 }
 
+// Not a bot command: if the session has a prompt template (/turbo) or a skill (/wiki ->
+// /skill:wiki) of that name, forward it so pi expands it. Anything else keeps the
+// "Unknown command" reply, so typos and TUI builtins never become a prompt or a steer.
+async function forwardTemplate({ cmd, args }) {
+  const session = await currentSession();
+  if (!session) return send("No session selected. Use /sessions to pick one or /new to start one.");
+  const { commands } = await hubJson(`/s/${encodeURIComponent(session.sessionId)}/api/commands`);
+  const name = commands.find((c) => c.source === "prompt" && c.name === cmd)
+    ? cmd
+    : commands.find((c) => c.source === "skill" && c.name === `skill:${cmd}`) && `skill:${cmd}`;
+  if (!name) return send(`Unknown command /${cmd}. Try /help.`);
+  return handleText(args ? `/${name} ${args}` : `/${name}`);
+}
+
 // ── Commands ──
 
 async function showSessions() {
@@ -324,7 +338,7 @@ async function withSession(fn) {
 }
 
 const COMMANDS = {
-  start: () => send("Commands: /sessions /new [cwd] /status /stop /rename <name> /kill"),
+  start: () => send("Commands: /sessions /new [cwd] /status /stop /rename <name> /kill. Other /name: forwarded if it is a prompt template or skill."),
   help: () => COMMANDS.start(),
   sessions: showSessions,
   new: (args) => newSession(args),
@@ -384,7 +398,7 @@ async function handleUpdate(update) {
     const cmd = parseCommand(text);
     if (!cmd) return await handleText(text);
     const fn = COMMANDS[cmd.cmd];
-    return await (fn ? fn(cmd.args) : send(`Unknown command /${cmd.cmd}. Try /help.`));
+    return await (fn ? fn(cmd.args) : forwardTemplate(cmd));
   } catch (err) {
     await send(`error: ${err.message}`);
   }
