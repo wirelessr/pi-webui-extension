@@ -780,7 +780,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const content = readFileSync(filePath, "utf-8");
 			const body = helpers.stripFrontmatter(content).trim();
-			return args ? `${body}\n\n${args}` : body;
+			return helpers.substituteArgs(body, helpers.parseCommandArgs(args));
 		} catch {
 			return text;
 		}

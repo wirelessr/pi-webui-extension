@@ -6,6 +6,7 @@ import {
   extractToolCalls,
   isPathSafe,
   paginateHistory,
+  parseCommandArgs,
   parseHistoryData,
   parseHistoryEntries,
   parseHistoryLine,
@@ -598,4 +599,14 @@ describe("parseHistoryEntries", () => {
     assert.equal(h[2].banner, true);
     assert.equal(h[3].toolCallId, "tc1");
   });
+});
+
+describe("parseCommandArgs", () => {
+  const cases = [
+    { input: "", expected: [] },
+    { input: "a b  c", expected: ["a", "b", "c"] },
+    { input: 'a "b c" \'d e\'', expected: ["a", "b c", "d e"] },
+    { input: "a\nb", expected: ["a", "b"] },
+  ];
+  for (const { input, expected } of cases) test(JSON.stringify(input), () => assert.deepEqual(parseCommandArgs(input), expected));
 });

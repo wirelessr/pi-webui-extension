@@ -305,6 +305,61 @@ export function parsePromptTemplate(text) {
 }
 
 /**
+ * Split a template argument string into args, bash-style quoting (mirrors pi's
+ * parseCommandArgs so a template behaves the same here as in the TUI).
+ * @param {string} argsString
+ * @returns {string[]}
+ */
+export function parseCommandArgs(argsString) {
+  const args = [];
+  let current = "";
+  let inQuote = null;
+  for (const char of argsString) {
+    if (inQuote) {
+      if (char === inQuote) inQuote = null;
+      else current += char;
+    } else if (char === '"' || char === "'") {
+      inQuote = char;
+    } else if (/\s/.test(char)) {
+      if (current) {
+        args.push(current);
+        current = "";
+      }
+    } else {
+      current += char;
+    }
+  }
+  if (current) args.push(current);
+  return args;
+}
+
+/**
+ * Replace $1.., $@, $ARGUMENTS, ${N:-def}, ${@:-def}, ${@:N}, ${@:N:L} in a
+ * template body (mirrors pi's substituteArgs; values are not re-substituted).
+ * @param {string} content
+ * @param {string[]} args
+ * @returns {string}
+ */
+export function substituteArgs(content, args) {
+  const allArgs = args.join(" ");
+  return content.replace(
+    /\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/g,
+    (_m, defaultTarget, defaultValue, sliceStart, sliceLength, simple) => {
+      if (defaultTarget) {
+        const value = defaultTarget === "@" || defaultTarget === "ARGUMENTS" ? allArgs : args[parseInt(defaultTarget, 10) - 1];
+        return value ? value : defaultValue;
+      }
+      if (sliceStart) {
+        const start = Math.max(parseInt(sliceStart, 10) - 1, 0);
+        return args.slice(start, sliceLength ? start + parseInt(sliceLength, 10) : undefined).join(" ");
+      }
+      if (simple === "ARGUMENTS" || simple === "@") return allArgs;
+      return args[parseInt(simple, 10) - 1] ?? "";
+    },
+  );
+}
+
+/**
  * Compute usage stats from session entries. Token counts and cost are
  * cumulative across the session; cacheHitRate is the LATEST assistant
  * message's rate (not cumulative) — it reflects current cache warmth.
