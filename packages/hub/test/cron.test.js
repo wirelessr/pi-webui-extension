@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { unwrapOuterFence } from "../public/cron-log.js";
 import {
   DEFAULT_MAX_RUNTIME_MINUTES,
   decideFire,
@@ -325,5 +326,45 @@ describe("prunableRuns", () => {
     const runs = Array.from({ length: 30 }, (_, i) => finished("a", i));
     runs.push({ jobId: "a", runId: "a-new", state: "unknown", createdAt: at(100 * MIN), startedAt: at(0), hasExit: false, shellAlive: false });
     assert.deepEqual(prunableRuns(runs, T0 + 2 * MAX + 1, max), ["a-new"]);
+  });
+});
+
+describe("unwrapOuterFence", () => {
+  const WARN = "Warning: No project session found with id 'x'; creating a new session with that id.";
+  const REPORT = "summary\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+
+  const cases = [
+    ["no fence: unchanged", "plain\n| a |\n|---|", "plain\n| a |\n|---|"],
+    ["wrapped report with a trailer", `\`\`\`\n${REPORT}\n\`\`\`\n\nExit code: 0`, `\n${REPORT}\n\n\nExit code: 0`],
+    ["wrapped, no trailer", `\`\`\`\n${REPORT}\n\`\`\``, `\n${REPORT}\n`],
+    ["info string md is accepted", `\`\`\`md\n${REPORT}\n\`\`\`\nx`, `\n${REPORT}\n\nx`],
+    ["info string markdown is accepted", `\`\`\`markdown\n${REPORT}\n\`\`\`\nExit code: 0`, `\n${REPORT}\n\nExit code: 0`],
+    ["leading Warning lines and blank lines are kept outside", `${WARN}\n${WARN}\n\n\`\`\`\n${REPORT}\n\`\`\`\nx`, `${WARN}\n${WARN}\n\n${REPORT}\n\nx`],
+    ["CRLF line endings", `\`\`\`\r\n${REPORT}\r\n\`\`\`\r\nx`, `\n${REPORT}\n\nx`],
+    ["a real leading code block with a language is kept", "```bash\nkubectl get pods\n```\n## Summary\n| a |", "```bash\nkubectl get pods\n```\n## Summary\n| a |"],
+    ["a bare-fence command output with a short trailer is kept", "```\n$ kubectl get pods\nNAME   READY\n```\nAll pods healthy.", "```\n$ kubectl get pods\nNAME   READY\n```\nAll pods healthy."],
+    ["a shell comment is not a heading signal", "```\n# check pods\nkubectl get pods\n```\nDone.", "```\n# check pods\nkubectl get pods\n```\nDone."],
+    ["a plain-text list report (no table, no heading) stays a code block", "```\n55 unread\n- a PR\n- another PR\n```\nExit code: 0", "```\n55 unread\n- a PR\n- another PR\n```\nExit code: 0"],
+    ["a text-tagged block is kept", "```text\n# not a report\n```\nExit code: 1", "```text\n# not a report\n```\nExit code: 1"],
+    ["a heading alone is a markdown signal", "```\n## Title\ntext\n```\nx", "\n## Title\ntext\n\nx"],
+    ["exactly 3 trailer lines unwrap", `\`\`\`\n${REPORT}\n\`\`\`\na\nb\nc`, `\n${REPORT}\n\na\nb\nc`],
+    ["4 trailer lines do not", `\`\`\`\n${REPORT}\n\`\`\`\na\nb\nc\nd`, `\`\`\`\n${REPORT}\n\`\`\`\na\nb\nc\nd`],
+    ["an indented fence inside is treated as nested", `\`\`\`\n${REPORT}\n  \`\`\`bash\n\`\`\`\nx`, `\`\`\`\n${REPORT}\n  \`\`\`bash\n\`\`\`\nx`],
+    ["a nested fence inside is kept as is", "```markdown\n# R\n```bash\necho hi\n```\ntrailer\n```", "```markdown\n# R\n```bash\necho hi\n```\ntrailer\n```"],
+    ["a closing fence with an info string is not a closer", "```\ncode\n```js\nx", "```\ncode\n```js\nx"],
+    ["an unclosed opening fence is kept", "```\nreport", "```\nreport"],
+    ["a long tail after the closing fence is kept", "```\ncode\n```\na\nb\nc\nd", "```\ncode\n```\na\nb\nc\nd"],
+    ["a fence in the trailer is kept", "```\ncode\n```\n~~~\nx", "```\ncode\n```\n~~~\nx"],
+    ["a fence that is not the first content is kept", "intro\n```\ncode\n```", "intro\n```\ncode\n```"],
+    ["only Warning lines", WARN, WARN],
+    ["empty", "", ""],
+  ];
+  for (const [name, input, expected] of cases) {
+    test(name, () => assert.equal(unwrapOuterFence(input), expected));
+  }
+
+  test("completes on a 256 KB run of blank lines", () => {
+    const text = `\`\`\`\n# h\n${"\n".repeat(262144)}\n\`\`\`\nExit`;
+    assert.equal(unwrapOuterFence(text).endsWith("\nExit"), true);
   });
 });

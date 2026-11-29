@@ -3,8 +3,11 @@
  * per-run action chosen by the SERVER (`action`: select | wait | open | log),
  * because only the server can see pids, exit files and session files.
  * Display names come from run.json (`run.name`), never from the session list.
- * DOM only; the decision logic lives in src/cron.js.
+ * DOM only; the decision logic lives in src/cron.js and the log text handling in cron-log.js.
  */
+
+import { unwrapOuterFence } from "/cron-log.js";
+import { renderMarkdown } from "/markdown.js";
 
 const STATE_LABEL = { running: "running", ok: "finished", failed: "failed", unknown: "unknown", skipped: "skipped" };
 const POLL_MS = 5000;
@@ -82,7 +85,9 @@ export function createCronPanel({ $section, $chat, overlays, onSelect, onOpen })
     close.addEventListener("click", closeLog);
     header.append(reload, close);
     const pre = el("pre", "cron-log-text", "loading...");
-    $log.append(header, pre);
+    const body = el("div", "file-view-body markdown cron-log-md");
+    body.style.display = "none";
+    $log.append(header, pre, body);
     $log.style.display = "";
     $chat.scrollTop = 0;
     try {
@@ -91,8 +96,14 @@ export function createCronPanel({ $section, $chat, overlays, onSelect, onOpen })
       if (data.error) parts.push(`[error] ${data.error}`);
       if (data.truncated) parts.push("[showing the last 256 KB]");
       parts.push(data.log ?? (data.error ? "" : "(no output)"));
-      pre.textContent = parts.join("\n");
+      const notes = parts.slice(0, -1);
+      pre.textContent = notes.join("\n");
+      pre.style.display = notes.length ? "" : "none";
+      body.innerHTML = renderMarkdown(unwrapOuterFence(parts[parts.length - 1]));
+      body.style.display = "";
     } catch (err) {
+      pre.style.display = "";
+      body.style.display = "none";
       pre.textContent = `Failed to load log: ${err.message}`;
     }
   }
