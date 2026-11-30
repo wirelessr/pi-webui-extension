@@ -680,7 +680,10 @@ import { formatStats } from "/utils.js";
     if (s.unread) el.classList.add("session-unread");
     el.querySelector(".qr-btn").addEventListener("click", (e) => { e.stopPropagation(); handleReload(s); });
     el.querySelector(".close-btn").addEventListener("click", (e) => { e.stopPropagation(); handleClose(s); });
-    el.addEventListener("click", () => { if (s.sessionId !== activeSessionId) switchTo(s.sessionId); });
+    el.addEventListener("click", () => {
+      if (s.sessionId !== activeSessionId) switchTo(s.sessionId);
+      mobileNav.switchView("chat"); // no-op on desktop; mobile shows one panel at a time
+    });
     el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); showSessionMenu(s, e.clientX, e.clientY); });
     el.addEventListener("dragstart", (e) => { e.stopPropagation(); draggingSid = s.sessionId; el.classList.add("dragging"); });
     el.addEventListener("dragend", () => {
@@ -872,7 +875,7 @@ import { formatStats } from "/utils.js";
     // Just switch to it instead of spawning a duplicate.
     if (sessionId) {
       const existing = sessions.find((s) => s.sessionId === sessionId || s.sessionId.startsWith(sessionId));
-      if (existing) { switchTo(existing.sessionId); return; }
+      if (existing) { switchTo(existing.sessionId); mobileNav.switchView("chat"); return; }
     }
     const prevIds = new Set(sessions.map((s) => s.sessionId));
     let endpoint;
@@ -900,6 +903,8 @@ import { formatStats } from "/utils.js";
     }, 1000, 15);
     if (fresh) {
       switchTo(fresh.sessionId);
+      // After the spawn succeeds, so a failure leaves the user on the sessions panel with the alert.
+      mobileNav.switchView("chat");
     } else if (sessionId) {
       // pi exits silently when it can't resume the id, so no bridge appears.
       alert(`Could not open session "${sessionId}".\nCheck it's a valid pi session id with saved history.`);
@@ -1032,7 +1037,7 @@ import { formatStats } from "/utils.js";
       const srcGroup = hubState.items.find((it) => it.type === "group" && it.members.includes(s.sessionId));
       if (srcGroup) { setState({ hubState: moveToGroup(hubState, fresh.sessionId, srcGroup.id) }); persistHubState(); }
     }
-    if (fresh) switchTo(fresh.sessionId);
+    if (fresh) { switchTo(fresh.sessionId); mobileNav.switchView("chat"); }
     else alert(`Clone of "${srcName}" did not appear.\nCheck the source session has saved history.`);
   }
 
@@ -1265,7 +1270,8 @@ import { formatStats } from "/utils.js";
     $section: document.getElementById("cron-section"),
     $chat,
     overlays,
-    onSelect: (sessionId) => switchTo(sessionId),
+    onSelect: (sessionId) => { switchTo(sessionId); mobileNav.switchView("chat"); },
     onOpen: (sessionId, name) => handleNew(sessionId, undefined, name),
+    onShowLog: () => mobileNav.switchView("chat"),
   });
 })();

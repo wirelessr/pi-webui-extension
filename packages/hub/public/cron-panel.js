@@ -46,8 +46,9 @@ function localTime(iso) {
  * @param {object} opts.overlays — overlay manager
  * @param {(sessionId: string) => void} opts.onSelect — switch to a live session
  * @param {(sessionId: string, name: string) => void} opts.onOpen — open a finished run's session
+ * @param {() => void} [opts.onShowLog] — called when the log overlay opens (mobile: reveal the chat panel it lives in)
  */
-export function createCronPanel({ $section, $chat, overlays, onSelect, onOpen }) {
+export function createCronPanel({ $section, $chat, overlays, onSelect, onOpen, onShowLog }) {
   const $toggle = $section.querySelector(".cron-toggle");
   const $refresh = $section.querySelector(".cron-refresh");
   const $body = $section.querySelector(".cron-body");
@@ -74,6 +75,7 @@ export function createCronPanel({ $section, $chat, overlays, onSelect, onOpen })
   }
   async function showLog(run) {
     overlays.open(logHandle);
+    onShowLog?.();
     logOpen = true;
     $log.innerHTML = "";
     const header = el("div", "tree-view-header");
