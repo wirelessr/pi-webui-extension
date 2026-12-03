@@ -316,6 +316,8 @@ export default function (pi: ExtensionAPI) {
 				// via the discovery file and kill THAT group.
 			const shellPid = markDiscoveryForClose(piPid);
 			const groupPid = shellPid ?? piPid;
+			// kill(-1) signals every process, kill(-0) the caller's own group: never use a group id <= 1.
+			const groupKillable = groupPid > 1;
 			// Kill the shell's process group to clean up the shell + children.
 			// But pi may have setsid'd into its own group (e.g. when launched
 			// directly rather than via the hub's sh -c wrapper), so the group
@@ -323,6 +325,7 @@ export default function (pi: ExtensionAPI) {
 			// directly as well — group kill cleans up the shell, direct kill
 			// guarantees pi dies.
 			try {
+				if (!groupKillable) throw new Error(`refusing group kill for pid ${groupPid}`);
 				process.kill(-groupPid, "SIGTERM");
 				serverLog(`killSession: killed process group -${groupPid}`);
 			} catch (err: any) {
@@ -362,7 +365,8 @@ export default function (pi: ExtensionAPI) {
 				try { unlinkSync(oldDiscoveryFile); } catch {}
 			}
 			serverLog(`reload exit: killing process group -${oldShPid}`);
-			if (oldShPid) {
+			// An orphaned pi has ppid 1: kill(-1) would signal every process.
+			if (oldShPid > 1) {
 				try { process.kill(-oldShPid, "SIGTERM"); } catch (err: any) {
 					serverLog(`reload exit: kill failed: ${err.message}`);
 				}
@@ -799,7 +803,9 @@ export default function (pi: ExtensionAPI) {
 	function writeDiscovery() {
 		if (!discoveryFile || !sessionId) return;
 		const lanIp = getLanIp();
-		serverLog(`writeDiscovery: pid=${process.pid} ppid=${process.ppid} → storing pid=${process.ppid || process.pid}`);
+		// An orphaned pi has ppid 1 (init): storing that would make killSession signal -1, i.e. every process.
+		const shellPid = process.ppid > 1 ? process.ppid : process.pid;
+		serverLog(`writeDiscovery: pid=${process.pid} ppid=${process.ppid} → storing pid=${shellPid}`);
 		try {
 			writeFileSync(
 				discoveryFile,
@@ -813,7 +819,7 @@ export default function (pi: ExtensionAPI) {
 						sessionId,
 						sessionName,
 						cwd: process.cwd(),
-						pid: process.ppid || process.pid,
+						pid: shellPid,
 						piPid: process.pid,
 						startedAt: Date.now(),
 					},
@@ -951,7 +957,9 @@ export default function (pi: ExtensionAPI) {
 					// A session marked intentionalClose was killed via the UI; even
 					// if the orphaned shell is still alive, don't surface it.
 					if (content.intentionalClose) continue;
-					if (content.pid && isPidAlive(content.pid)) sessions.push(content);
+					// Same liveness rule as recoverStaleSessions and the hub: the pi process, not its shell wrapper.
+					const livenessPid = content.piPid ?? content.pid;
+					if (livenessPid && isPidAlive(livenessPid)) sessions.push(content);
 				} catch {
 					// Skip
 				}
@@ -962,7 +970,7 @@ export default function (pi: ExtensionAPI) {
 		return dedupSessions({
 			sessions,
 			unlinkFn: (name) => { try { unlinkSync(join(BRIDGE_DIR, name)); } catch {} },
-			killGroupFn: (pid) => { try { process.kill(-pid, "SIGTERM"); return true; } catch { return false; } },
+			killGroupFn: (pid) => { if (!(pid > 1)) return false; try { process.kill(-pid, "SIGTERM"); return true; } catch { return false; } },
 			killFn: (pid) => { try { process.kill(pid, "SIGTERM"); } catch {} },
 			logFn: (msg) => serverLog(`listAllSessions: ${msg}`),
 		});

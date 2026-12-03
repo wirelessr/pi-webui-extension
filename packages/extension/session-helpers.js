@@ -96,7 +96,12 @@ export function recoverStaleSessions({
   const recovered = [];
   for (const file of listDiscoveryFiles()) {
     const content = readDiscovery(file);
-    if (!content?.pid || isPidAlive(content.pid)) continue;
+    // Liveness is the pi process (piPid), as in the hub's session list. `pid` is the outer shell
+    // wrapper: it can die while pi keeps running (a respawn would then duplicate a live session),
+    // and it can outlive a crashed pi (the session would never be recovered). Files from before
+    // piPid existed fall back to `pid`.
+    const livenessPid = content?.piPid ?? content?.pid;
+    if (!livenessPid || isPidAlive(livenessPid)) continue;
 
     // Dead session. Drop (don't recover) if it's our own stale file, or its
     // underlying session file is gone.
@@ -128,14 +133,18 @@ export function dedupSessions({ sessions, unlinkFn, killGroupFn, killFn, logFn }
     }
   }
 
-  const winnerPids = new Set(Array.from(bySessionFile.values()).map((s) => s.pid));
+  // Identify a session by its pi process: `pid` (the shell wrapper) can be dead, or 1 in files
+  // written by an orphaned pi, and is then not unique.
+  const livePid = (s) => s.piPid ?? s.pid;
+  const winnerPids = new Set(Array.from(bySessionFile.values()).map(livePid));
   for (const s of sessions) {
-    if (!winnerPids.has(s.pid)) {
+    if (!winnerPids.has(livePid(s))) {
       try { unlinkFn(`${s.sessionId}.json`); } catch {}
       try {
-        if (!killGroupFn(s.pid)) {
-          killFn(s.pid);
-        }
+        const groupKilled = killGroupFn(s.pid);
+        // The group kill can miss pi (dead wrapper, pid 1, pi in its own group): signal pi itself too.
+        if (s.piPid) killFn(s.piPid);
+        else if (!groupKilled) killFn(s.pid);
       } catch {}
       logFn(`killed dedup loser pid=${s.pid} port=${s.port}`);
     }

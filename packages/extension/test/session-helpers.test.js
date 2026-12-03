@@ -122,6 +122,17 @@ describe("dedupSessions", () => {
     assert.strictEqual(deps.calls.killGroup.length, 0);
   });
 
+  test("loser with a dead shell wrapper (pid 1) is told apart by piPid and killed via piPid", () => {
+    const sessions = [
+      { port: 7333, pid: 1, piPid: 501, sessionFile: "/tmp/a.jsonl", startedAt: 1, sessionId: "old" },
+      { port: 7334, pid: 1, piPid: 502, sessionFile: "/tmp/a.jsonl", startedAt: 2, sessionId: "new" },
+    ];
+    const deps = mockDeps();
+    const result = dedupSessions({ sessions, ...deps });
+    assert.deepStrictEqual(result.map((s) => s.piPid), [502]);
+    assert.deepStrictEqual(deps.calls.kill, [501]);
+  });
+
   test("duplicates by sessionFile keep newest", () => {
     const sessions = [
       makeSession(7333, 100, "/tmp/a.jsonl", 1),
@@ -246,6 +257,27 @@ describe("recoverStaleSessions", () => {
     assert.deepEqual(recovered, []);
     assert.equal(deps.calls.opened.length, 0);
     assert.equal(deps.calls.claimed.length, 0);
+  });
+
+  test("skips a session whose shell wrapper died but pi (piPid) is still alive", () => {
+    const store = { "s1.json": { pid: 100, piPid: 101, sessionId: "s1", sessionFile: "/f1" } };
+    const deps = mockDeps(store, { alivePids: [101] });
+    assert.deepEqual(recoverStaleSessions(deps), []);
+    assert.equal(deps.calls.opened.length, 0);
+    assert.equal(deps.calls.claimed.length, 0);
+    assert.equal(deps.calls.deleted.length, 0);
+  });
+
+  test("recovers a session whose pi died even though the shell wrapper is still alive", () => {
+    const store = { "s1.json": { pid: 100, piPid: 101, sessionId: "s1", sessionFile: "/f1" } };
+    const deps = mockDeps(store, { alivePids: [100] });
+    assert.deepEqual(recoverStaleSessions(deps), ["s1"]);
+  });
+
+  test("recovers when both the wrapper and piPid are dead", () => {
+    const store = { "s1.json": { pid: 100, piPid: 101, sessionId: "s1", sessionFile: "/f1" } };
+    const deps = mockDeps(store, { alivePids: [] });
+    assert.deepEqual(recoverStaleSessions(deps), ["s1"]);
   });
 
   test("deletes own stale discovery file without recovering", () => {
