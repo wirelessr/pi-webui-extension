@@ -285,6 +285,12 @@ body {
 .session-item:hover { background: var(--bg-surface-hover); }
 .session-item:last-child { border-bottom: none; }
 
+/* Before .current (selected row keeps its purple) and .session-unread (green done wins while unread). */
+.session-item.session-waiting {
+  background: rgba(224, 200, 112, 0.12);
+  border-left: 2px solid var(--warning);
+}
+
 .session-item.current {
   background: rgba(124, 108, 240, 0.1);
   border-left: 2px solid var(--accent);
@@ -308,6 +314,8 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.session-item.session-waiting .item-name { color: var(--warning); }
 
 .session-item.session-unread {
   background: rgba(78, 201, 176, 0.12);

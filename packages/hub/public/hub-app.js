@@ -675,9 +675,18 @@ import { formatStats } from "/utils.js";
     if (s.busy) meta += " · busy";
     else if (s.unread) meta += " · done";
     if (pn) meta += ` · ${pn} pending`;
-    el.querySelector(".item-meta").textContent = meta;
+    if (s.waiting > 0) meta += ` · ${s.waiting} waiting`;
+    if (s.ended > 0) meta += ` · ${s.ended} ended`;
+    const metaEl = el.querySelector(".item-meta");
+    metaEl.textContent = meta;
+    if (s.wakes?.length) {
+      metaEl.title = s.wakes
+        .map((w) => `${w.message} | ${w.lost ? "lost: not running, killed or crashed" : w.status} | due ${new Date(w.dueAt).toLocaleString()} | notify ${w.notify}`)
+        .join("\n");
+    }
     if (s.busy) el.classList.add("session-busy");
     if (s.unread) el.classList.add("session-unread");
+    if (s.waiting > 0) el.classList.add("session-waiting");
     el.querySelector(".qr-btn").addEventListener("click", (e) => { e.stopPropagation(); handleReload(s); });
     el.querySelector(".close-btn").addEventListener("click", (e) => { e.stopPropagation(); handleClose(s); });
     el.addEventListener("click", () => {

@@ -29,7 +29,15 @@ import {
 import { normalizeState, pruneState } from "../public/hub-state-logic.js";
 import { createCronRunner } from "./cron-runner.js";
 import { spawnDetached } from "./detached-spawn.js";
-import { buildSessionList, diffBusyTransitions, lastMessageTimestamp, parseProxyPath, pickSession, updateUnread } from "./hub-helpers.js";
+import {
+  buildSessionList,
+  diffBusyTransitions,
+  lastMessageTimestamp,
+  parseProxyPath,
+  pickSession,
+  readWakes,
+  updateUnread,
+} from "./hub-helpers.js";
 
 const require = createRequire(import.meta.url);
 const HUB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -371,7 +379,20 @@ const server = createServer(async (req, res) => {
   }
 
   if (url === "/api/sessions") {
-    const sessions = listSessions().map((s) => ({ ...s, busy: currentBusy(s.sessionId), unread: unread.has(s.sessionId) }));
+    // wake_me.py records; merged only here, not in listSessions (busy poll, proxy).
+    const wakes = readWakes({
+      dir: join(BRIDGE_DIR, "wakes"),
+      readdir: readdirSync,
+      readFile: (p) => readFileSync(p, "utf-8"),
+      isAlive: isPidAlive,
+      now: Date.now,
+    });
+    const sessions = listSessions().map((s) => ({
+      ...s,
+      busy: currentBusy(s.sessionId),
+      unread: unread.has(s.sessionId),
+      ...(wakes.get(s.sessionId) ?? { wakes: [], waiting: 0, ended: 0 }),
+    }));
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ sessions }));
     return;

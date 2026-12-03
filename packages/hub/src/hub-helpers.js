@@ -147,3 +147,55 @@ export function updateUnread(unread, done, liveIds) {
   }
   return next;
 }
+
+const WAKE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * wake_me.py records in `dir` (one `*.json` per wait, written only by the
+ * worker), grouped by sessionId. A record is expired, and not returned, when
+ * `(endedAt ?? dueAt)` is more than 24h before `now()`; the same rule as the
+ * worker's prune. `lost` = still `waiting` but the worker pid is not alive.
+ * Only whitelisted fields are returned: `tail` (untrusted check output) and
+ * `wake_text` never reach the browser. Bad or partial files are skipped.
+ *
+ * @param {{dir: string, readdir: (dir: string) => string[], readFile: (path: string) => string,
+ *   isAlive: (pid: number) => boolean, now: () => number}} io
+ * @returns {Map<string, {wakes: Array<object>, waiting: number, ended: number}>}
+ */
+export function readWakes({ dir, readdir, readFile, isAlive, now }) {
+  const bySession = new Map();
+  let files;
+  try {
+    files = readdir(dir).filter((f) => f.endsWith(".json"));
+  } catch {
+    return bySession; // no wakes/ directory yet
+  }
+  const t = now();
+  for (const f of files) {
+    let r;
+    try {
+      r = JSON.parse(readFile(`${dir}/${f}`));
+    } catch {
+      continue;
+    }
+    const ref = r?.endedAt ?? r?.dueAt;
+    if (!r?.sessionId || typeof ref !== "number" || t - ref > WAKE_TTL_MS) continue;
+    const lost = r.status === "waiting" && !(r.pid > 0 && isAlive(r.pid));
+    let entry = bySession.get(r.sessionId);
+    if (!entry) {
+      entry = { wakes: [], waiting: 0, ended: 0 };
+      bySession.set(r.sessionId, entry);
+    }
+    entry.wakes.push({
+      message: r.message ?? null,
+      status: r.status ?? null,
+      notify: r.notify ?? null,
+      dueAt: r.dueAt ?? null,
+      endedAt: r.endedAt ?? null,
+      lost,
+    });
+    if (r.status === "waiting" && !lost) entry.waiting++;
+    else entry.ended++;
+  }
+  return bySession;
+}

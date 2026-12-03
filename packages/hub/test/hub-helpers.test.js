@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { buildSessionList, diffBusyTransitions, lastMessageTimestamp, parseProxyPath, pickSession, updateUnread } from "../src/hub-helpers.js";
+import {
+  buildSessionList,
+  diffBusyTransitions,
+  lastMessageTimestamp,
+  parseProxyPath,
+  pickSession,
+  readWakes,
+  updateUnread,
+} from "../src/hub-helpers.js";
 
 describe("parseProxyPath", () => {
   const cases = [
@@ -212,5 +220,87 @@ describe("lastMessageTimestamp", () => {
     const partial = `${msg("2026-05-05T00:00:00Z").slice(20)}\n${info("2026-06-01T00:00:00Z")}`;
     assert.equal(lastMessageTimestamp(partial, false), null); // the cut message is not trusted
     assert.equal(lastMessageTimestamp(`${partial}\n${msg("2026-05-06T00:00:00Z")}`, false), Date.parse("2026-05-06T00:00:00Z"));
+  });
+});
+
+describe("readWakes", () => {
+  // Same literals as test_wake_me.py: NOW and the 24h boundary (expired when older than DAY).
+  const NOW = 1764000000000;
+  const DAY = 86400000;
+  const DIR = "/bridge/wakes";
+  const io = (files, alive = () => true) => ({
+    dir: DIR,
+    readdir: (d) => {
+      assert.equal(d, DIR);
+      return Object.keys(files);
+    },
+    readFile: (p) => files[p.slice(DIR.length + 1)],
+    isAlive: alive,
+    now: () => NOW,
+  });
+  const rec = (o) => JSON.stringify({ sessionId: "s1", pid: 100, message: "m", notify: "pending", dueAt: NOW, endedAt: null, ...o });
+
+  test("no wakes directory means no wakes", () => {
+    const wakes = readWakes({ ...io({}), readdir: () => { throw new Error("ENOENT"); } });
+    assert.equal(wakes.size, 0);
+  });
+
+  const cases = [
+    { name: "a running wait counts as waiting", r: { status: "waiting" }, waiting: 1, ended: 0, lost: false },
+    { name: "a waiting record whose pid is dead is lost, not waiting", r: { status: "waiting", pid: 999 }, waiting: 0, ended: 1, lost: true },
+    { name: "a waiting record with no pid is lost", r: { status: "waiting", pid: undefined }, waiting: 0, ended: 1, lost: true },
+    { name: "a finished wait counts as ended", r: { status: "time-up", notify: "sent", endedAt: NOW - 5 }, waiting: 0, ended: 1, lost: false },
+    { name: "a finished record is never lost, whatever its pid", r: { status: "check timed out", pid: 999, endedAt: NOW }, waiting: 0, ended: 1, lost: false },
+    { name: "endedAt exactly 24h old is kept", r: { status: "time-up", endedAt: NOW - DAY }, waiting: 0, ended: 1, lost: false },
+    { name: "endedAt older than 24h is expired", r: { status: "time-up", endedAt: NOW - DAY - 1, dueAt: NOW }, expired: true },
+    { name: "no endedAt falls back to dueAt for expiry", r: { status: "waiting", dueAt: NOW - DAY - 1 }, expired: true },
+    { name: "a future dueAt is kept", r: { status: "waiting", dueAt: NOW + DAY * 2 }, waiting: 1, ended: 0, lost: false },
+  ];
+  for (const c of cases) {
+    test(c.name, () => {
+      const wakes = readWakes(io({ "a.json": rec(c.r) }, (pid) => pid === 100));
+      if (c.expired) return assert.equal(wakes.size, 0);
+      const s = wakes.get("s1");
+      assert.deepEqual([s.waiting, s.ended, s.wakes[0].lost], [c.waiting, c.ended, c.lost]);
+    });
+  }
+
+  test("skips bad, partial and non-record files; ignores .log and .tmp", () => {
+    const wakes = readWakes(
+      io({
+        "bad.json": "{not json",
+        "null.json": "null",
+        "nosession.json": rec({ sessionId: undefined, status: "waiting" }),
+        "notime.json": rec({ dueAt: undefined, status: "waiting" }),
+        "x.json.log": rec({ status: "waiting" }),
+        "x.json.tmp": rec({ status: "waiting" }),
+        "ok.json": rec({ status: "waiting" }),
+      }),
+    );
+    assert.deepEqual([...wakes.keys()], ["s1"]);
+    assert.equal(wakes.get("s1").wakes.length, 1);
+  });
+
+  test("groups by session and counts after the expiry filter", () => {
+    const wakes = readWakes(
+      io({
+        "1.json": rec({ status: "waiting" }),
+        "2.json": rec({ status: "waiting", dueAt: NOW - DAY - 1 }),
+        "3.json": rec({ status: "check passed", endedAt: NOW }),
+        "4.json": rec({ sessionId: "s2", status: "waiting" }),
+      }),
+    );
+    assert.deepEqual([wakes.get("s1").waiting, wakes.get("s1").ended, wakes.get("s1").wakes.length], [1, 1, 2]);
+    assert.deepEqual([wakes.get("s2").waiting, wakes.get("s2").ended], [1, 0]);
+  });
+
+  test("returns only the whitelisted fields (never tail or wake_text)", () => {
+    const wakes = readWakes(io({ "a.json": rec({ status: "time-up", notify: "sent", endedAt: NOW, tail: "SECRET", wake_text: "w", waited_s: 3 }) }));
+    assert.deepEqual(wakes.get("s1").wakes, [{ message: "m", status: "time-up", notify: "sent", dueAt: NOW, endedAt: NOW, lost: false }]);
+  });
+
+  test("missing optional fields come back as null", () => {
+    const wakes = readWakes(io({ "a.json": JSON.stringify({ sessionId: "s1", endedAt: NOW }) }));
+    assert.deepEqual(wakes.get("s1").wakes, [{ message: null, status: null, notify: null, dueAt: null, endedAt: NOW, lost: false }]);
   });
 });

@@ -42,6 +42,7 @@ singleton that replaces the bridges.
   signal processes you started and recorded (pid or process group), never by pattern. Delete
   only session files you created, by recorded id. `/api/new-session` on the live hub
   spawns unconditionally: don't probe it.
+- Exception: `wake_me.py` (wake-me skill) itself writes and prunes `data/wakes/`, and an agent may read the single wake file whose path it was given (launcher `result_file`, or named in its wake-up message).
 - Behavior and UI bugs get a machine-checkable verdict, red before the fix and green after,
   from a headless-browser script under `scripts/` (`repro-*.mjs`, or `e2e-*.mjs` for a real pi +
   hub run; the skill lists the templates).
