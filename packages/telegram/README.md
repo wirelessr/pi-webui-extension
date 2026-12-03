@@ -58,5 +58,6 @@ dropped silently. It reaches the hub over localhost; do not expose the hub for i
   completes. Thinking and tool output are not shown.
 - If the prompt stream drops mid-turn, the result arrives via the completion
   notification only if the hub's ~2 s busy poll saw the turn.
-- Turns shorter than the duplicate window (15 s) that finish on the web UI right
-  after a Telegram turn on the same session may not notify.
+- A turn finished elsewhere (e.g. the web UI) sends every assistant text reply
+  (without tool calls) since the last one delivered, looking at the last 20
+  history entries only. Replies written before the bot started are not sent.

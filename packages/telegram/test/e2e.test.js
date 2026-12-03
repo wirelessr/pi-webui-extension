@@ -65,6 +65,7 @@ function createMockTelegram() {
   const queue = [];
   let nextUpdateId = 1;
   let nextMessageId = 100;
+  const holds = []; // sendMessage calls whose response waits for release()
   const server = createServer(async (req, res) => {
     const method = req.url.split("/").pop();
     const params = await readBody(req);
@@ -81,6 +82,14 @@ function createMockTelegram() {
       if (params.parse_mode === "HTML" && params.text.includes("MALFORMED")) {
         return sendJson(res, { ok: false, error_code: 400, description: "can't parse entities" }, 400);
       }
+      const hold = holds.find((h) => !h.used && params.text?.includes(h.match));
+      if (hold) {
+        hold.used = true;
+        await hold.gate;
+        ok({ message_id: nextMessageId++ });
+        hold.responded = true;
+        return;
+      }
       return ok({ message_id: nextMessageId++ });
     }
     return ok(true);
@@ -93,6 +102,14 @@ function createMockTelegram() {
     tap: (data) => push({ callback_query: { id: `cb${nextUpdateId}`, data, from: { id: CHAT }, message: { chat: { id: CHAT } } } }),
     messages: (since = 0) => calls.slice(since).filter((c) => c.method === "sendMessage" || c.method === "editMessageText"),
     mark: () => calls.length,
+    hold: (match) => {
+      const h = { match, used: false, responded: false };
+      h.gate = new Promise((r) => {
+        h.release = r;
+      });
+      holds.push(h);
+      return h;
+    },
   };
 }
 
@@ -107,11 +124,15 @@ function createStubBridge() {
     renames: [],
     kills: [],
     history: [],
+    statusHits: 0,
     script: null, // (emit) => Promise<void>, set per test
   };
   s.server = createServer(async (req, res) => {
     const path = req.url.split("?")[0];
-    if (path === "/api/status") return sendJson(res, { busy: s.busy, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
+    if (path === "/api/status") {
+      s.statusHits++;
+      return sendJson(res, { busy: s.busy, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
+    }
     if (path === "/api/history") return sendJson(res, { history: s.history });
     if (path === "/api/commands") return sendJson(res, { commands: [{ name: "turbo", source: "prompt" }, { name: "skill:wiki", source: "skill" }, { name: "skill:code-review", source: "skill" }] });
     if (path === "/api/steer") {
@@ -340,10 +361,9 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
   });
 
   test("a turn finished elsewhere (web UI) notifies for the selected session only", async () => {
-    // Fresh sessions: alpha just delivered a turn itself, which (by design) suppresses its own
-    // completion event for a short window. All sessions share the stub bridge, so they flip
-    // busy->idle together; only the selected one (beta) may notify. gamma's file sorts first so
-    // its event is handled before beta's: a wrongly sent gamma notification shows up in time.
+    // Fresh sessions: all sessions share the stub bridge, so they flip busy->idle together;
+    // only the selected one (beta) may notify. gamma's file sorts first so its event is
+    // handled before beta's: a wrongly sent gamma notification shows up in time.
     const extra = (file, sessionId, sessionName, pid) =>
       writeFileSync(
         join(dir, file),
@@ -360,10 +380,11 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
       const { sessions } = await (await fetch(`${hubUrl}/api/sessions`)).json();
       return sessions.filter((s) => s.busy === true).length === 3;
     }, "hub to observe busy");
+    const now = Date.now();
     bridge.history = [
-      { role: "user", text: "question" },
-      { role: "assistant", text: "first thought" },
-      { role: "assistant", text: "the **final** answer" },
+      { role: "user", text: "question", timestamp: new Date(now).toISOString() },
+      { role: "assistant", text: "first thought", toolCalls: [{ id: "c1", name: "bash" }], timestamp: new Date(now + 1).toISOString() },
+      { role: "assistant", text: "the **final** answer", timestamp: new Date(now + 2).toISOString() },
     ];
     const mark = tg.mark();
     bridge.busy = false;
@@ -374,6 +395,94 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
 
     tg.tap(`sel:${SESSION_ID}`); // later tests act on alpha
     await until(() => tg.messages(mark).some((x) => /Selected: alpha/.test(x.params.text)), "alpha reselection");
+  });
+
+  test("a run finished elsewhere with several exchanges delivers every reply", async () => {
+    bridge.busy = true;
+    await until(async () => {
+      const { sessions } = await (await fetch(`${hubUrl}/api/sessions`)).json();
+      return sessions.find((s) => s.sessionId === SESSION_ID)?.busy === true;
+    }, "hub to observe busy");
+    const now = Date.now();
+    const ts = (i) => new Date(now + i).toISOString();
+    bridge.history = [
+      { role: "user", text: "[wake-me] census", timestamp: ts(0) },
+      { role: "assistant", text: "the census report", timestamp: ts(1) },
+      { role: "user", text: "[wake-me] census", timestamp: ts(2) },
+      { role: "assistant", toolCalls: [{ id: "c2", name: "bash" }], timestamp: ts(3) },
+      { role: "toolResult", text: "ok", timestamp: ts(4) },
+      { role: "assistant", text: "the follow-up", timestamp: ts(5) },
+      { role: "system", banner: true, text: "scg ok", timestamp: ts(6) },
+    ];
+    const mark = tg.mark();
+    bridge.busy = false;
+    await until(() => tg.messages(mark).some((x) => x.params.text === "the follow-up"), "second reply");
+    assert.deepEqual(
+      tg.messages(mark).map((x) => x.params.text),
+      ["[alpha] done\n\nthe census report", "the follow-up"],
+    );
+  });
+
+  test("a Telegram-streamed turn is not notified again by the following session_done", async () => {
+    bridge.script = async (emit) => {
+      bridge.history = [
+        { role: "user", text: "stream it", timestamp: new Date().toISOString() },
+        { role: "assistant", text: "streamed answer", timestamp: new Date().toISOString() },
+      ];
+      // Keep the turn open until the hub has seen it busy, so it emits session_done afterwards.
+      await until(async () => {
+        const { sessions } = await (await fetch(`${hubUrl}/api/sessions`)).json();
+        return sessions.find((s) => s.sessionId === SESSION_ID)?.busy === true;
+      }, "hub to observe busy");
+      textBlock(emit, "streamed answer");
+      emit({ type: "done", text: "streamed answer" });
+    };
+    const mark = tg.mark();
+    tg.say("stream it");
+    await until(() => tg.messages(mark).some((x) => x.params.text.includes("streamed answer")), "streamed reply");
+    await until(async () => {
+      const { sessions } = await (await fetch(`${hubUrl}/api/sessions`)).json();
+      return sessions.find((s) => s.sessionId === SESSION_ID)?.busy === false;
+    }, "hub to observe idle (session_done sent)");
+    tg.say("/status"); // sync point: the session_done is handled before this reply arrives
+    await until(() => tg.messages(mark).some((x) => /model: stub\/model/.test(x.params.text)), "status reply");
+    assert.equal(tg.messages(mark).filter((x) => x.params.text.includes("streamed answer")).length, 1);
+    assert.equal(tg.messages(mark).filter((x) => x.params.text.includes("done")).length, 0);
+  });
+
+  test("a reply written while an early-closed stream drains is delivered by the following session_done", async () => {
+    const gated = tg.hold("gated part"); // keeps runTurn's drain open
+    bridge.script = async (emit) => {
+      bridge.history = [
+        { role: "user", text: "close early", timestamp: new Date().toISOString() },
+        { role: "assistant", text: "gated part", timestamp: new Date().toISOString() },
+      ];
+      textBlock(emit, "gated part"); // no `done`: the stream closes before the turn finishes
+    };
+    const mark = tg.mark();
+    tg.say("close early");
+    // Sent right before runTurn's finally starts, so the stream end is already captured.
+    await until(() => tg.messages(mark).some((x) => /stream closed before the turn finished/.test(x.params.text)), "early-close notice");
+
+    // The agent keeps running and writes its reply while the drain still waits on Telegram.
+    bridge.busy = true;
+    const replyAt = Date.now() + 1;
+    bridge.history.push({ role: "assistant", text: "the late reply", timestamp: new Date(replyAt).toISOString() });
+    await until(() => Date.now() > replyAt, "clock past the reply");
+    gated.release();
+    await until(() => gated.responded, "gated send answered");
+
+    // A full hub poll cycle after the drain ended, with the session still busy.
+    const hits = bridge.statusHits;
+    await until(() => bridge.statusHits >= hits + 3, "hub poll after the drain");
+    await until(async () => {
+      const { sessions } = await (await fetch(`${hubUrl}/api/sessions`)).json();
+      return sessions.find((s) => s.sessionId === SESSION_ID)?.busy === true;
+    }, "hub to observe busy");
+    bridge.busy = false;
+    const m = await until(() => tg.messages(mark).find((x) => x.params.text.includes("the late reply")), "late reply notification");
+    assert.equal(m.params.text, "[alpha] done\n\nthe late reply");
+    assert.equal(tg.messages(mark).filter((x) => x.params.text.includes("gated part")).length, 1, "streamed part is not repeated");
   });
 
   test("/kill asks for confirmation, then terminates the session by pid", async () => {

@@ -88,16 +88,19 @@ export function buildSessionKeyboard(sessions, currentId) {
 }
 
 /**
- * Text of the most recent assistant message that has any.
- * @param {Array<{role: string, text?: string}>} history
- * @returns {string|null}
+ * Texts to deliver for a run finished elsewhere: every assistant entry newer than
+ * the cursor that has text and no tool calls (one with tool calls is narration),
+ * in order. New assistant entries without any such text yield "(no text reply)";
+ * other roles (system banners, compaction) never yield a message. Entries without
+ * a parseable timestamp are never sent.
+ * @param {Array<{role: string, text?: string, toolCalls?: Array<object>, timestamp?: string}>} history
+ * @param {number} cursorMs — ms of the last entry already delivered
+ * @returns {string[]}
  */
-export function lastAssistantText(history) {
-  for (let i = history.length - 1; i >= 0; i--) {
-    const e = history[i];
-    if (e.role === "assistant" && e.text?.trim()) return e.text;
-  }
-  return null;
+export function resultTexts(history, cursorMs) {
+  const fresh = history.filter((e) => e.role === "assistant" && Date.parse(e.timestamp) > cursorMs);
+  const texts = fresh.filter((e) => e.text?.trim() && !e.toolCalls?.length).map((e) => e.text);
+  return fresh.length > 0 && texts.length === 0 ? ["(no text reply)"] : texts;
 }
 
 /**

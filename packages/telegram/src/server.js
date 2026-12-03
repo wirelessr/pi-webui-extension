@@ -21,9 +21,9 @@ import {
   buildSessionKeyboard,
   findSessionByPid,
   isAuthorized,
-  lastAssistantText,
   normalizeState,
   parseCommand,
+  resultTexts,
   sessionLabel,
   sessionTag,
   splitMessage,
@@ -39,9 +39,7 @@ const NOTIFY = process.env.TELEGRAM_NOTIFY === "all" ? "all" : "selected";
 const BRIDGE_DIR =
   process.env.PI_BRIDGE_DIR || join(homedir(), ".pi", "agent", "extensions", "pi-webui-extension", "data");
 const STATE_PATH = join(BRIDGE_DIR, "telegram-state.json");
-// A turn we streamed ourselves is reported on its own stream; the hub's
-// session_done for it arrives up to a poll later and must not repeat it.
-const DUP_WINDOW_MS = 15000;
+const STARTED_AT = Date.now();
 
 if (!TOKEN || !CHAT_ID) {
   console.error("[telegram] TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required");
@@ -78,7 +76,9 @@ function select(sessionId) {
 }
 
 const inflight = new Set(); // sessionIds with a Telegram-initiated prompt stream open
-const deliveredAt = new Map(); // sessionId -> ms of the last turn we delivered ourselves
+// sessionId -> ms up to which history is already delivered (streamed or notified).
+// One session_done can cover several exchanges, so every reply after it is sent.
+const cursors = new Map();
 
 // ── Telegram Bot API ──
 
@@ -269,7 +269,6 @@ async function runTurn(session, text) {
       body: { message: text },
       onEvent: (ev) => {
         if (ev.type === "done" || ev.type === "error") finished = true;
-        if (ev.type === "done") deliveredAt.set(id, Date.now());
         out.apply(reporter.push(ev));
       },
     });
@@ -277,8 +276,13 @@ async function runTurn(session, text) {
   } catch (err) {
     send(`[${sessionTag(session)}] prompt failed: ${err.message}`);
   } finally {
+    // Cut at stream end, not after the drain: a reply the agent writes while we wait on
+    // Telegram (stream closed early, turn still running) must stay deliverable.
+    const streamEnd = Date.now();
     await out.drain();
     clearInterval(typing);
+    // The stream already showed this turn; the hub's session_done for it must not repeat it.
+    cursors.set(id, streamEnd);
     inflight.delete(id);
   }
 }
@@ -407,11 +411,18 @@ async function handleUpdate(update) {
 // ── Completion notifications (turns not started from here, e.g. the web UI) ──
 
 async function onSessionDone(ev) {
-  if (NOTIFY === "selected" && ev.sessionId !== state.selected) return;
+  if (NOTIFY === "selected" && ev.sessionId !== state.selected) {
+    cursors.set(ev.sessionId, Date.now()); // selecting it later must not dump old replies
+    return;
+  }
   if (inflight.has(ev.sessionId)) return;
-  if (Date.now() - (deliveredAt.get(ev.sessionId) ?? 0) < DUP_WINDOW_MS) return;
   const { history } = await hubJson(`/s/${encodeURIComponent(ev.sessionId)}/api/history?limit=20`);
-  await sendAgent(`[${sessionTag(ev)}] done\n\n${lastAssistantText(history) ?? "(no text reply)"}`);
+  const texts = resultTexts(history, cursors.get(ev.sessionId) ?? STARTED_AT);
+  const last = Date.parse(history.at(-1)?.timestamp);
+  if (Number.isFinite(last)) cursors.set(ev.sessionId, last);
+  for (let i = 0; i < texts.length; i++) {
+    await sendAgent(i === 0 ? `[${sessionTag(ev)}] done\n\n${texts[i]}` : texts[i]);
+  }
 }
 
 async function watchEvents() {

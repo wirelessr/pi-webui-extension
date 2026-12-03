@@ -5,9 +5,9 @@ import {
   findSessionByPid,
   formatDone,
   isAuthorized,
-  lastAssistantText,
   normalizeState,
   parseCommand,
+  resultTexts,
   sessionLabel,
   sessionTag,
   splitMessage,
@@ -94,20 +94,67 @@ describe("buildSessionKeyboard", () => {
   });
 });
 
-describe("lastAssistantText", () => {
-  test("latest assistant entry with text", () =>
-    assert.equal(
-      lastAssistantText([
-        { role: "assistant", text: "old" },
-        { role: "user", text: "q" },
-        { role: "assistant", text: "new" },
-        { role: "toolResult", text: "r" },
-      ]),
-      "new",
-    ));
-  test("skips assistant entries without text (tool-call only)", () =>
-    assert.equal(lastAssistantText([{ role: "assistant", text: "answer" }, { role: "assistant", toolCalls: [{}] }]), "answer"));
-  test("null when none", () => assert.equal(lastAssistantText([{ role: "user", text: "q" }]), null));
+describe("resultTexts", () => {
+  const CURSOR = Date.parse("2026-12-03T01:44:00.000Z");
+  const at = (s) => `2026-12-03T01:${s}Z`;
+  const call = [{ id: "c1", name: "bash", arguments: {} }];
+  const cases = [
+    {
+      name: "multi-exchange run delivers every result in order",
+      history: [
+        { role: "assistant", text: "old reply", timestamp: at("43:59.000") },
+        { role: "user", text: "[wake-me] census", timestamp: at("44:29.000") },
+        { role: "assistant", text: "prod census done", timestamp: at("46:15.604") },
+        { role: "user", text: "[wake-me] census", timestamp: at("46:15.608") },
+        { role: "assistant", text: "checking", toolCalls: call, timestamp: at("46:16.000") },
+        { role: "toolResult", text: "ok", timestamp: at("46:17.000") },
+        { role: "assistant", text: "duplicate notification", timestamp: at("46:30.000") },
+      ],
+      expected: ["prod census done", "duplicate notification"],
+    },
+    {
+      name: "narration with tool calls is not sent",
+      history: [
+        { role: "assistant", text: "let me look", toolCalls: call, timestamp: at("45:00.000") },
+        { role: "assistant", text: "answer", timestamp: at("45:01.000") },
+      ],
+      expected: ["answer"],
+    },
+    {
+      name: "tool-only tail",
+      history: [
+        { role: "assistant", text: "answer", timestamp: at("43:00.000") },
+        { role: "assistant", toolCalls: call, timestamp: at("45:00.000") },
+        { role: "toolResult", text: "r", timestamp: at("45:01.000") },
+      ],
+      expected: ["(no text reply)"],
+    },
+    {
+      name: "only a system banner after the cursor",
+      history: [
+        { role: "assistant", text: "answer", timestamp: at("43:00.000") },
+        { role: "system", banner: true, text: "scg ok", timestamp: at("45:00.000") },
+      ],
+      expected: [],
+    },
+    {
+      name: "no new entries",
+      history: [
+        { role: "user", text: "q", timestamp: at("43:00.000") },
+        { role: "assistant", text: "answer", timestamp: at("44:00.000") },
+      ],
+      expected: [],
+    },
+    {
+      name: "entries without a parseable timestamp are not sent",
+      history: [
+        { role: "assistant", text: "no timestamp" },
+        { role: "assistant", text: "bad timestamp", timestamp: "garbage" },
+      ],
+      expected: [],
+    },
+  ];
+  for (const c of cases) test(c.name, () => assert.deepEqual(resultTexts(c.history, CURSOR), c.expected));
 });
 
 describe("formatDone", () => {
