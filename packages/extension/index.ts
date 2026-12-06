@@ -161,6 +161,8 @@ export default function (pi: ExtensionAPI) {
 		openSession,
 		killSession,
 		readSessionHistory,
+		getSubagentEnd: (toolCallId: string) => lifecycle.fullEnd(toolCallId),
+		getBranch: () => sessionCtx?.sessionManager?.getBranch?.(),
 		expandInput,
 		computeUsageStats,
 		computeContextUsage,

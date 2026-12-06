@@ -11,6 +11,7 @@ import {
   parseSkillBlock,
   parseSkillFrontmatter,
   parseSubagentMessages,
+  slimSubagentDetails,
   subagentStatus,
 } from "../src/parsers.js";
 
@@ -282,6 +283,64 @@ describe("extractSubagentViews", () => {
     assert.equal(views[0].status, "done");
     assert.equal(views[0].model, "");
     assert.deepEqual(views[0].messages, []);
+  });
+
+  test("each view carries its toolCallId and index (the transcript fetch key)", () => {
+    const views = extractSubagentViews("tc-6", { results: [{ messages: [] }, { messages: [] }] });
+    assert.deepEqual(views.map((v) => [v.toolCallId, v.index]), [["tc-6", 0], ["tc-6", 1]]);
+  });
+
+  test("a result without `messages` (slimmed) is lazy; one with messages is not", () => {
+    const views = extractSubagentViews("tc-7", {
+      results: [{ agent: "a", exitCode: 0 }, { agent: "b", exitCode: 0, messages: [{ role: "user", content: "hi" }] }],
+    });
+    assert.equal(views[0].lazy, true);
+    assert.deepEqual(views[0].messages, []);
+    assert.equal(views[1].lazy, false);
+    assert.equal(views[1].messages.length, 1);
+  });
+});
+
+// ── slimSubagentDetails ──────────────────────────────
+
+describe("slimSubagentDetails", () => {
+  const details = () => ({
+    mode: "parallel",
+    agentScope: "user",
+    results: [
+      { agent: "runner", task: "A", exitCode: 0, stopReason: "stop", model: "m", usage: { input: 1, turns: 2 }, messages: [{ role: "user", content: "x" }] },
+      { agent: "vision", task: "B", exitCode: -1, usage: { input: 3 }, messages: [] },
+    ],
+  });
+
+  test("drops every results[i].messages and keeps every other field", () => {
+    const slim = slimSubagentDetails(details());
+    assert.deepEqual(slim, {
+      mode: "parallel",
+      agentScope: "user",
+      results: [
+        { agent: "runner", task: "A", exitCode: 0, stopReason: "stop", model: "m", usage: { input: 1, turns: 2 } },
+        { agent: "vision", task: "B", exitCode: -1, usage: { input: 3 } },
+      ],
+    });
+    for (const r of slim.results) assert.equal("messages" in r, false);
+  });
+
+  test("returns new objects and never mutates its input", () => {
+    const input = details();
+    const before = structuredClone(input);
+    const slim = slimSubagentDetails(input);
+    assert.notEqual(slim, input);
+    assert.notEqual(slim.results, input.results);
+    assert.notEqual(slim.results[0], input.results[0]);
+    assert.deepEqual(input, before);
+  });
+
+  test("details without a results array and non-object results pass through", () => {
+    assert.equal(slimSubagentDetails(null), null);
+    const noResults = { mode: "single" };
+    assert.equal(slimSubagentDetails(noResults), noResults);
+    assert.deepEqual(slimSubagentDetails({ results: ["s", null] }), { results: ["s", null] });
   });
 });
 

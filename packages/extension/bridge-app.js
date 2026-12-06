@@ -553,6 +553,27 @@ const fileStatRoute = createRoute({
 	},
 });
 
+const SubagentMessagesResponse = z.object({
+	messages: z.array(z.any()),
+}).openapi("SubagentMessagesResponse");
+
+const subagentMessagesRoute = createRoute({
+	method: "get",
+	path: "/api/subagent-messages",
+	summary: "A finished subagent's transcript as stored (history and attach replay omit it)",
+	request: {
+		query: z.object({
+			toolCallId: z.string().openapi({ description: "The parent subagent tool call id" }),
+			index: z.string().openapi({ description: "Index into details.results" }),
+		}),
+	},
+	responses: {
+		200: { description: "OK", content: { "application/json": { schema: SubagentMessagesResponse } } },
+		400: { description: "Missing toolCallId or bad index", content: { "application/json": { schema: ErrorResponse } } },
+		404: { description: "Not in this turn's buffer nor in the active branch", content: { "application/json": { schema: ErrorResponse } } },
+	},
+});
+
 // ── Static file serving ───────────────────────────────────────────
 
 async function serveStatic(path, c) {
@@ -679,6 +700,22 @@ export function createBridgeApp(deps) {
 		} catch (err) {
 			return c.json({ error: err.message }, 500);
 		}
+	});
+
+	app.openapi(subagentMessagesRoute, (c) => {
+		const toolCallId = c.req.query("toolCallId");
+		const indexRaw = c.req.query("index") ?? "";
+		const index = Number(indexRaw);
+		if (!toolCallId || !/^\d+$/.test(indexRaw)) {
+			return c.json({ error: "toolCallId and a non-negative integer index are required" }, 400);
+		}
+		// The current turn's buffered end first: pi persists the toolResult only
+		// after every sibling call of the same assistant message has ended.
+		const messages =
+			helpers.subagentMessagesAt(deps.getSubagentEnd(toolCallId)?.result?.details, index) ??
+			helpers.findSubagentMessages(deps.getBranch(), toolCallId, index);
+		if (!messages) return c.json({ error: "Subagent transcript not found" }, 404);
+		return c.json({ messages });
 	});
 
 	app.openapi(fileRoute, async (c) => {

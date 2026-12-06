@@ -15,7 +15,7 @@ import { createStreamAccumulator } from "./stream-accumulator.js";
 import { doCopy } from "./ui-behaviors.js";
 import { escapeHtml, formatTokens } from "./utils.js";
 
-export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, isNodeExpanded = null, logFn = () => {}, getFileContentFn = null, statFilesFn = null, overlays = null, loadEarlierFn = null }) {
+export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, isNodeExpanded = null, logFn = () => {}, getFileContentFn = null, statFilesFn = null, overlays = null, loadEarlierFn = null, getSubagentMessagesFn = null }) {
   // Overlay exclusivity + transcript hide/restore live in the manager. Apps
   // pass the shared instance (so tree/model panels join the same exclusivity
   // group); standalone use gets a private one.
@@ -239,8 +239,49 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
     overlayMgr.open(subagentHandle);
     activeSubagentId = id;
     $subagentView.style.display = "";
+    if (view.lazy) {
+      loadLazySubagentView(view, true);
+      return;
+    }
     renderSubagentView(view);
     forceScrollToBottom();
+  }
+
+  // A lazy view (history / replay ship finished subagents without their
+  // transcript) fetches it on every open. showLoading=false keeps the current
+  // DOM until the result arrives (a re-attach replaying the slim end of the
+  // view the user is reading). Renders only if the user still has this exact
+  // view open: back, another view, a newer incoming view or a transcript
+  // reload make the result stale.
+  async function loadLazySubagentView(view, showLoading) {
+    const status = document.createElement("div");
+    status.className = "subagent-view-status";
+    if (showLoading) {
+      renderSubagentView(view);
+      status.textContent = "Loading…";
+      $subagentView.appendChild(status);
+    }
+    // A stale call drops its own "Loading…" line: a newer call for the same
+    // view keeps the DOM and may append its own error line next to it.
+    const isCurrent = () => activeSubagentId === view.id && subagentViews.get(view.id) === view;
+    try {
+      if (!getSubagentMessagesFn) throw new Error("transcript fetch not available");
+      const { messages } = await getSubagentMessagesFn(view.toolCallId, view.index);
+      if (!isCurrent()) {
+        status.remove();
+        return;
+      }
+      renderSubagentView({ ...view, messages });
+      forceScrollToBottom();
+    } catch (err) {
+      if (!isCurrent()) {
+        status.remove();
+        return;
+      }
+      status.className = "subagent-view-status error";
+      status.textContent = `Could not load the subagent transcript: ${err.message}`;
+      if (!status.isConnected) $subagentView.appendChild(status);
+    }
   }
 
   // Render (or re-render) the active subagent's transcript into $subagentView.
@@ -437,7 +478,10 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
     const views = extractSubagentViews(toolCallId, details);
     for (const view of views) {
       subagentViews.set(view.id, view);
-      if (activeSubagentId === view.id) {
+      if (activeSubagentId === view.id && view.lazy) {
+        // A slim end for the open view (re-attach replay): fetch, never blank it.
+        loadLazySubagentView(view, false);
+      } else if (activeSubagentId === view.id) {
         // Live re-render the open subagent view ($subagentView only; $messages
         // is untouched behind the overlay).
         renderSubagentView(view);

@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { slimSubagentDetails } from "@wirelessr/pi-webui-components/parsers.js";
 import { createStreamAccumulator } from "@wirelessr/pi-webui-components/stream-accumulator.js";
 import { createTurnLifecycle, lastAssistantEndedOnError, stripPartial } from "../turn-lifecycle.js";
 
@@ -455,7 +456,23 @@ describe("replay buffer compaction", () => {
   });
 
   test("replaying the compacted buffer renders the same state as the full stream", () => {
-    const sub = (n) => ({ content: [{ type: "text", text: `r${n}` }], details: { results: Array.from({ length: n }, (_, i) => `step${i}`) } });
+    // Real shapes: the subagent end carries toolName, details.results are
+    // objects with cumulative transcripts (one per parallel subagent).
+    const msg = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });
+    const sub = (n, exitCode = -1) => ({
+      content: [{ type: "text", text: `r${n}` }],
+      details: {
+        mode: "parallel",
+        results: ["A", "B"].map((agent) => ({
+          agent,
+          task: `task ${agent}`,
+          exitCode,
+          model: "m",
+          usage: { input: n, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: n },
+          messages: Array.from({ length: n }, (_, i) => msg(`${agent}${i}`)),
+        })),
+      },
+    });
     const full = [
       { type: "agent_start" },
       { type: "turn_start" },
@@ -472,9 +489,9 @@ describe("replay buffer compaction", () => {
       { type: "tool_execution_update", toolCallId: "s", partialResult: sub(2) },
       { type: "tool_execution_update", toolCallId: "b", partialResult: { content: [{ type: "text", text: "o1o2" }] } },
       { type: "tool_execution_update", toolCallId: "s", partialResult: sub(3) },
-      { type: "tool_execution_end", toolCallId: "b", isError: false, result: { content: [{ type: "text", text: "final-b" }] } },
+      { type: "tool_execution_end", toolCallId: "b", toolName: "bash", isError: false, result: { content: [{ type: "text", text: "final-b" }] } },
       { type: "user_message", text: "steer" },
-      { type: "tool_execution_end", toolCallId: "s", isError: false, result: sub(3) },
+      { type: "tool_execution_end", toolCallId: "s", toolName: "subagent", isError: false, result: sub(3, 0) },
       { type: "turn_end" },
       { type: "text_start" },
       { type: "text_delta", delta: "hel" },
@@ -488,7 +505,112 @@ describe("replay buffer compaction", () => {
     const b = createStreamAccumulator();
     for (const ev of full) a.handleEvent(ev);
     for (const ev of lc.bufferedEvents()) b.handleEvent(ev);
-    assert.deepEqual(b.getState(), a.getState());
+    const expected = a.getState();
+    expected.subagentDetails = Object.fromEntries(Object.entries(expected.subagentDetails).map(([k, d]) => [k, slimSubagentDetails(d)]));
+    assert.deepEqual(b.getState(), expected);
+  });
+});
+
+describe("replay buffer: a finished subagent replays as a slim end", () => {
+  function started() {
+    const ctx = makeLifecycle();
+    ctx.lc.beginTurn();
+    ctx.lc.agentStart();
+    return ctx;
+  }
+  const transcript = (tag) => [{ role: "assistant", content: [{ type: "text", text: tag }] }];
+  const details = (exitCode) => ({
+    mode: "parallel",
+    results: [
+      { agent: "a", task: "A", exitCode, usage: { turns: 1 }, messages: transcript("A") },
+      { agent: "b", task: "B", exitCode, usage: { turns: 2 }, messages: transcript("B") },
+    ],
+  });
+  const start = (id) => ({ type: "tool_execution_start", toolCallId: id, toolName: "subagent", args: {} });
+  const update = (id) => ({ type: "tool_execution_update", toolCallId: id, partialResult: { content: [], details: details(-1) } });
+  const end = (id) => ({ type: "tool_execution_end", toolCallId: id, toolName: "subagent", isError: false, result: { content: [{ type: "text", text: "ok" }], details: details(0) } });
+
+  test("the end takes the slot of the buffered update; the replay ships it without transcripts", () => {
+    const { lc } = started();
+    const e = end("s");
+    lc.recordEvent(start("s"));
+    lc.recordEvent(update("s"));
+    lc.recordEvent({ type: "text_delta", delta: "x" });
+    lc.recordEvent(e);
+    assert.deepEqual(lc.bufferedEvents(), [
+      start("s"),
+      { ...e, result: { ...e.result, details: slimSubagentDetails(e.result.details) } },
+      { type: "text_delta", delta: "x" },
+    ]);
+  });
+
+  test("the buffer keeps the full end for fullEnd(); neither the event nor its result is mutated", () => {
+    const { lc } = started();
+    const e = end("s");
+    const before = structuredClone(e);
+    lc.recordEvent(start("s"));
+    lc.recordEvent(update("s"));
+    lc.recordEvent(e);
+    const replayed = lc.bufferedEvents()[1];
+    assert.equal("messages" in replayed.result.details.results[0], false);
+    assert.equal(lc.fullEnd("s"), e);
+    assert.deepEqual(e, before);
+  });
+
+  test("an end with no buffered update is pushed", () => {
+    const { lc } = started();
+    lc.recordEvent(start("s"));
+    lc.recordEvent(end("s"));
+    assert.equal(lc.bufferedCount(), 2);
+    assert.equal(lc.fullEnd("s").type, "tool_execution_end");
+  });
+
+  test("a later update for the same call no longer overwrites the end", () => {
+    const { lc } = started();
+    lc.recordEvent(update("s"));
+    lc.recordEvent(end("s"));
+    lc.recordEvent(update("s"));
+    assert.deepEqual(lc.bufferedEvents().map((ev) => ev.type), ["tool_execution_end", "tool_execution_update"]);
+    assert.ok(lc.fullEnd("s"));
+  });
+
+  test("error end (createErrorToolResult: details {}) leaves the update in place", () => {
+    const { lc } = started();
+    const u = update("s");
+    const errEnd = { type: "tool_execution_end", toolCallId: "s", toolName: "subagent", isError: true, result: { content: [{ type: "text", text: "boom" }], details: {} } };
+    lc.recordEvent(start("s"));
+    lc.recordEvent(u);
+    lc.recordEvent(errEnd);
+    assert.deepEqual(lc.bufferedEvents(), [start("s"), u, errEnd]);
+    assert.equal(lc.fullEnd("s"), null);
+  });
+
+  test("non-subagent ends and ends without toolName are buffered as before", () => {
+    const { lc } = started();
+    const bash = { type: "tool_execution_end", toolCallId: "b", toolName: "bash", isError: false, result: { content: [], details: { results: [] } } };
+    const noName = { type: "tool_execution_end", toolCallId: "s", isError: false, result: { content: [], details: details(0) } };
+    lc.recordEvent({ type: "tool_execution_update", toolCallId: "b", partialResult: {} });
+    lc.recordEvent(update("s"));
+    lc.recordEvent(bash);
+    lc.recordEvent(noName);
+    assert.equal(lc.bufferedCount(), 4);
+    assert.equal(lc.bufferedEvents()[3], noName);
+    assert.equal(lc.fullEnd("b"), null);
+    assert.equal(lc.fullEnd("s"), null);
+  });
+
+  test("fullEnd finds each call of a parallel batch and forgets them with the buffer", () => {
+    const { lc, timers } = started();
+    for (const id of ["p1", "p2"]) lc.recordEvent(start(id));
+    for (const id of ["p1", "p2"]) lc.recordEvent(update(id));
+    lc.recordEvent(end("p2"));
+    assert.equal(lc.fullEnd("p1"), null); // still running: only its update is buffered
+    assert.equal(lc.fullEnd("p2").toolCallId, "p2");
+    lc.recordEvent(end("p1"));
+    assert.equal(lc.fullEnd("p1").toolCallId, "p1");
+    lc.agentEnd({}, {});
+    timers.fireAll();
+    assert.equal(lc.fullEnd("p1"), null);
   });
 });
 

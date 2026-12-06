@@ -11,7 +11,7 @@
  *   - mobile-nav: bottom tab bar for mobile
  */
 
-import { abortAgent, attachStream, clientLog, executeCommand, getFile, getHistory, getModels, getStatus, getTree, HISTORY_PAGE_SIZE, navigateTree, navUrl, pollUntil, sendPromptStream, setModel, statFiles, steerAgent } from "./api.js";
+import { abortAgent, attachStream, clientLog, executeCommand, getFile, getHistory, getModels, getStatus, getSubagentMessages, getTree, HISTORY_PAGE_SIZE, navigateTree, navUrl, pollUntil, sendPromptStream, setModel, statFiles, steerAgent } from "./api.js";
 import { createChat } from "./chat.js";
 import { createCommandsView } from "./commands.js";
 import { doInit, doModelCommand, doReattach, doSelectCommand, doSendPrompt, doStop, parseModelCommand, syncExpandButtonState } from "./flow.js";
@@ -65,6 +65,7 @@ import { formatStats } from "./utils.js";
   const overlays = createOverlayManager({ $chat, $messages });
 
   const chat = createChat({ $messages, $chat, $scrollBottom, isToolsExpanded: () => toolsExpanded, logFn: clientLog, getFileContentFn: (path) => getFile(path), statFilesFn: (paths) => statFiles(paths), overlays,
+    getSubagentMessagesFn: (toolCallId, index) => getSubagentMessages(toolCallId, index),
     loadEarlierFn: (before) => getHistory(undefined, { limit: HISTORY_PAGE_SIZE, before, align: "turn" }) });
 
   // Render loads fetch only the latest turn-aligned page; older entries come

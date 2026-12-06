@@ -11,7 +11,7 @@
  * whose tab you've since switched away from.
  */
 
-import { abortAgent, attachStream, clientLog, getCommands, getFile, getHistory, getModels, getStatus, getTree, HISTORY_PAGE_SIZE, killSession, navigateTree, pollUntil, reloadSession, renameSession, sendPromptStream, setModel, statFiles, steerAgent } from "/api.js";
+import { abortAgent, attachStream, clientLog, getCommands, getFile, getHistory, getModels, getStatus, getSubagentMessages, getTree, HISTORY_PAGE_SIZE, killSession, navigateTree, pollUntil, reloadSession, renameSession, sendPromptStream, setModel, statFiles, steerAgent } from "/api.js";
 import { createChat } from "/chat.js";
 import { createCommandsView } from "/commands.js";
 import { createCronPanel } from "/cron-panel.js";
@@ -97,6 +97,7 @@ import { formatStats } from "/utils.js";
     isNodeExpanded: (type) => (type in nodePrefs ? !!nodePrefs[type] : toolsExpanded),
     getFileContentFn: (path) => getFile(path, scopedFetch(activeSessionId)),
     statFilesFn: (paths) => statFiles(paths, scopedFetch(activeSessionId)),
+    getSubagentMessagesFn: (toolCallId, index) => getSubagentMessages(toolCallId, index, scopedFetch(activeSessionId)),
     // Route client diagnostics (render errors, scroll-follow transitions) to
     // the active session's bridge.log — the hub proxies /api/* per session.
     logFn: (level, message, data) => clientLog(level, message, data, scopedFetch(activeSessionId)),
@@ -451,6 +452,9 @@ import { formatStats } from "/utils.js";
     activeAttach = attach;
     const f = scopedFetch(sessionId);
     const attachF = scopedFetch(sessionId, attach.signal);
+    // doInit applies busy to the pill only after a second status; until then
+    // the history render would show a running turn as "interrupted".
+    let firstBusy = null;
 
     await doInit({
       getStatusFn: () => getStatus(f),
@@ -461,10 +465,13 @@ import { formatStats } from "/utils.js";
         if (sessionId !== activeSessionId) return;
         chat.loadHistory(history, start);
         activeInterrupted = isTranscriptInterrupted(history);
-        if (!activeStreaming) setBusy(false); // refresh the pill (idle vs interrupted)
+        if (!activeStreaming) setBusy(!!firstBusy); // refresh the pill (busy, else idle vs interrupted)
       },
       autoResizeFn: () => input.autoResize(),
-      onStatusFn: (status) => { if (sessionId === activeSessionId) updateHeader(status); },
+      onStatusFn: (status) => {
+        if (firstBusy === null) firstBusy = !!status?.busy;
+        if (sessionId === activeSessionId) updateHeader(status);
+      },
       attachStreamFn: (onEvent) => attachStream(onEvent, attachF),
       onStreamEventFn: makeStreamHandler(sessionId),
       setBusyFn: (b) => { if (sessionId === activeSessionId) { setBusy(b); activeStreaming = b; } },

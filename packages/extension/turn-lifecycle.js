@@ -19,6 +19,8 @@
  * cancels a pending finalize (and re-asserts the turn if one already fired).
  */
 
+import { slimSubagentDetails } from "@wirelessr/pi-webui-components/parsers.js";
+
 /**
  * Whether an agent loop ended on a retryable error: the last assistant
  * message's stopReason is "error".
@@ -53,6 +55,17 @@ export function stripPartial(data) {
   if (!("partial" in data)) return data;
   const { partial: _partial, ...rest } = data;
   return rest;
+}
+
+/**
+ * A finished subagent call's end event: it carries every subagent transcript
+ * in `result.details.results[i].messages`. The error path
+ * (createErrorToolResult) has `details: {}` and does not qualify.
+ * @param {object} ev
+ * @returns {boolean}
+ */
+function isSubagentEnd(ev) {
+  return ev.type === "tool_execution_end" && ev.toolName === "subagent" && Array.isArray(ev.result?.details?.results);
 }
 
 /**
@@ -205,13 +218,25 @@ export function createTurnLifecycle(opts = {}) {
      * - a tool's tool_execution_update is replaced in place by its latest one —
      *   the client overwrites per toolCallId and the payload is cumulative.
      *   A tool_execution_start for the same id opens a fresh slot; events with
-     *   no toolCallId are never merged.
+     *   no toolCallId are never merged;
+     * - a finished subagent's end takes its update's slot (the end holds the
+     *   same, final, details). It is kept whole for fullEnd(); bufferedEvents()
+     *   replays it without transcripts.
+     * The recorded event is stored as is (it is also what goes out live).
      * @returns {boolean} false when no turn is active (event must be dropped)
      */
     recordEvent(data) {
       if (!turnActive) return false;
       if (UNBUFFERED_TYPES.has(data.type)) return true;
       if (data.type === "tool_execution_start") updateSlots.delete(data.toolCallId);
+      if (isSubagentEnd(data)) {
+        const slot = updateSlots.get(data.toolCallId);
+        if (slot !== undefined) {
+          buffer[slot] = data;
+          updateSlots.delete(data.toolCallId);
+          return true;
+        }
+      }
       if (data.type === "tool_execution_update" && data.toolCallId) {
         const slot = updateSlots.get(data.toolCallId);
         if (slot !== undefined) {
@@ -237,8 +262,26 @@ export function createTurnLifecycle(opts = {}) {
       return true;
     },
 
-    /** Snapshot of the replay buffer (coalesced). */
-    bufferedEvents: () => buffer.slice(),
+    /**
+     * Snapshot of the replay buffer (coalesced), as replayed to a late viewer:
+     * finished subagent ends are copies without transcripts (the client
+     * fetches one on open). The buffered events themselves are untouched.
+     */
+    bufferedEvents: () =>
+      buffer.map((ev) => (isSubagentEnd(ev) ? { ...ev, result: { ...ev.result, details: slimSubagentDetails(ev.result.details) } } : ev)),
+
+    /**
+     * The full buffered end of a finished subagent call in this turn, or null.
+     * pi persists the toolResult only after every sibling call of the same
+     * assistant message ended, so until then this is the only copy.
+     * @param {string} toolCallId
+     */
+    fullEnd(toolCallId) {
+      for (let i = buffer.length - 1; i >= 0; i--) {
+        if (buffer[i].toolCallId === toolCallId && isSubagentEnd(buffer[i])) return buffer[i];
+      }
+      return null;
+    },
     bufferedCount: () => buffer.length,
   };
 }

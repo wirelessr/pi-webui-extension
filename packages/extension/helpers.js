@@ -1,4 +1,5 @@
 import { join, normalize } from "node:path";
+import { slimSubagentDetails } from "@wirelessr/pi-webui-components/parsers.js";
 
 /**
  * Pure helper functions extracted from index.ts for testability.
@@ -154,13 +155,45 @@ export function parseHistoryEntry(obj) {
       entry.text = content;
     }
     if (msg.toolName === "subagent" && msg.details) {
-      entry.subagentDetails = msg.details;
+      // Without the transcripts: they are fetched on open (/api/subagent-messages).
+      entry.subagentDetails = slimSubagentDetails(msg.details);
     }
   }
 
   if (!entry.text && !entry.toolCalls && !entry.thinking) return null;
 
   return entry;
+}
+
+/**
+ * A subagent's stored transcript: `details.results[index].messages`, or null.
+ * @param {object} details — subagent tool result details
+ * @param {number} index
+ * @returns {Array|null}
+ */
+export function subagentMessagesAt(details, index) {
+  const messages = details?.results?.[index]?.messages;
+  return Array.isArray(messages) ? messages : null;
+}
+
+/**
+ * Find a subagent call's stored transcript in session entries (the active
+ * branch): the subagent toolResult for toolCallId, results[index].messages as
+ * stored (no projection). Null when absent.
+ * @param {Array<object>} entries — session entries (sessionManager.getBranch())
+ * @param {string} toolCallId
+ * @param {number} index
+ * @returns {Array|null}
+ */
+export function findSubagentMessages(entries, toolCallId, index) {
+  if (!Array.isArray(entries)) return null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const msg = entries[i]?.type === "message" ? entries[i].message : null;
+    if (msg?.role === "toolResult" && msg.toolName === "subagent" && msg.toolCallId === toolCallId) {
+      return subagentMessagesAt(msg.details, index);
+    }
+  }
+  return null;
 }
 
 /**

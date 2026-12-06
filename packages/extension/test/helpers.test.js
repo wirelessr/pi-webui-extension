@@ -4,16 +4,19 @@ import {
   extractText,
   extractThinking,
   extractToolCalls,
+  findSubagentMessages,
   isPathSafe,
   paginateHistory,
   parseCommandArgs,
   parseHistoryData,
   parseHistoryEntries,
+  parseHistoryEntry,
   parseHistoryLine,
   parsePromptBody,
   parsePromptTemplate,
   parseSkillCommand,
   stripFrontmatter,
+  subagentMessagesAt,
 } from "../helpers.js";
 
 // ── extractText / extractToolCalls / extractThinking ──
@@ -598,6 +601,87 @@ describe("parseHistoryEntries", () => {
     assert.deepEqual(h.map((e) => e.role), ["user", "assistant", "system", "toolResult", "assistant"]);
     assert.equal(h[2].banner, true);
     assert.equal(h[3].toolCallId, "tc1");
+  });
+});
+
+// ── subagent transcripts: slim in history, full on demand ──
+
+const subagentTranscript = (tag) => [
+  { role: "user", content: [{ type: "text", text: `Task: ${tag}` }] },
+  { role: "assistant", content: [{ type: "text", text: `${tag} done` }] },
+];
+const subagentEntry = (id, toolCallId) => ({
+  type: "message",
+  id,
+  timestamp: "t",
+  message: {
+    role: "toolResult",
+    toolCallId,
+    toolName: "subagent",
+    isError: false,
+    content: [{ type: "text", text: "summary" }],
+    details: {
+      mode: "parallel",
+      results: [
+        { agent: "runner", task: "A", exitCode: 0, model: "m", usage: { turns: 1 }, messages: subagentTranscript("A") },
+        { agent: "runner", task: "B", exitCode: 0, model: "m", usage: { turns: 2 }, messages: subagentTranscript("B") },
+      ],
+    },
+  },
+});
+
+describe("parseHistoryEntry — subagent details", () => {
+  test("a subagent toolResult ships its details without the transcripts", () => {
+    const entry = parseHistoryEntry(subagentEntry("e1", "tc1"));
+    assert.deepEqual(entry.subagentDetails, {
+      mode: "parallel",
+      results: [
+        { agent: "runner", task: "A", exitCode: 0, model: "m", usage: { turns: 1 } },
+        { agent: "runner", task: "B", exitCode: 0, model: "m", usage: { turns: 2 } },
+      ],
+    });
+    assert.equal(entry.text, "summary");
+  });
+
+  test("the session entry is not mutated (pi's getBranch() objects are shared)", () => {
+    const obj = subagentEntry("e1", "tc1");
+    const before = structuredClone(obj);
+    parseHistoryEntry(obj);
+    assert.deepEqual(obj, before);
+  });
+
+  test("the JSONL path slims the same way", () => {
+    const [entry] = parseHistoryData(JSON.stringify(subagentEntry("e1", "tc1")));
+    assert.equal("messages" in entry.subagentDetails.results[0], false);
+  });
+});
+
+describe("subagentMessagesAt / findSubagentMessages", () => {
+  test("subagentMessagesAt returns results[index].messages, or null", () => {
+    const { details } = subagentEntry("e1", "tc1").message;
+    assert.deepEqual(subagentMessagesAt(details, 1), subagentTranscript("B"));
+    assert.equal(subagentMessagesAt(details, 2), null);
+    assert.equal(subagentMessagesAt({ results: [{ agent: "x" }] }, 0), null);
+    assert.equal(subagentMessagesAt(undefined, 0), null);
+  });
+
+  test("findSubagentMessages finds the subagent toolResult in the active branch, as stored", () => {
+    const branch = [
+      { type: "message", id: "u", message: { role: "user", content: "go" } },
+      { type: "label", id: "l" },
+      subagentEntry("e1", "tc1"),
+      subagentEntry("e2", "tc2"),
+    ];
+    const found = findSubagentMessages(branch, "tc1", 1);
+    assert.equal(found, branch[2].message.details.results[1].messages);
+  });
+
+  test("findSubagentMessages returns null when the call, the index or the branch is missing", () => {
+    const branch = [subagentEntry("e1", "tc1"), { type: "message", message: { role: "toolResult", toolCallId: "tc9", toolName: "bash", details: { results: [{ messages: [] }] } } }];
+    assert.equal(findSubagentMessages(branch, "nope", 0), null);
+    assert.equal(findSubagentMessages(branch, "tc1", 5), null);
+    assert.equal(findSubagentMessages(branch, "tc9", 0), null);
+    assert.equal(findSubagentMessages(undefined, "tc1", 0), null);
   });
 });
 

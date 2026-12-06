@@ -11,6 +11,7 @@ import {
   getModels,
   getSessions,
   getStatus,
+  getSubagentMessages,
   getTree,
   killSession,
   navigateTree,
@@ -227,6 +228,21 @@ describe("getFile", () => {
   test("throws on a non-ok response", async () => {
     const fetchFn = mockFetch({ status: 403, jsonData: { error: "nope" } });
     await assert.rejects(() => getFile("/etc/passwd", fetchFn), /file 403/);
+  });
+});
+
+describe("getSubagentMessages", () => {
+  test("GETs /api/subagent-messages with toolCallId + index and returns the stored messages", async () => {
+    const messages = [{ role: "assistant", content: [{ type: "text", text: "hi" }] }];
+    const fetchFn = mockFetch({ jsonData: { messages } });
+    const result = await getSubagentMessages("call a/b", 2, fetchFn);
+    assert.equal(fetchFn.calls[0].url, "/api/subagent-messages?toolCallId=call+a%2Fb&index=2");
+    assert.deepEqual(result, { messages });
+  });
+
+  test("throws on a non-ok response", async () => {
+    const fetchFn = mockFetch({ status: 404, jsonData: { error: "nope" } });
+    await assert.rejects(() => getSubagentMessages("x", 0, fetchFn), /subagent messages 404/);
   });
 });
 

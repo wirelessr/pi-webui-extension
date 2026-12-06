@@ -124,6 +124,14 @@ export async function getFile(path, fetchFn = fetch) {
   return res.json();
 }
 
+/** A finished subagent's stored transcript (history and replay ship it without one). */
+export async function getSubagentMessages(toolCallId, index, fetchFn = fetch) {
+  const q = new URLSearchParams({ toolCallId, index: String(index) });
+  const res = await fetchFn(`/api/subagent-messages?${q}`);
+  if (!res.ok) throw new Error(`subagent messages ${res.status}`);
+  return res.json();
+}
+
 export async function statFiles(paths, fetchFn = fetch) {
   const res = await fetchFn("/api/file/stat", {
     method: "POST",

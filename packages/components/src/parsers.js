@@ -151,15 +151,20 @@ export function subagentStatus(result) {
 
 /**
  * Extract subagent view descriptors from a tool result's details.
- * Handles single/parallel/chain modes.
+ * Handles single/parallel/chain modes. A result without `messages` (slimmed by
+ * slimSubagentDetails for history/replay) is `lazy`: its transcript is fetched
+ * on open by toolCallId + index.
  * @param {string} toolCallId — parent tool call id
  * @param {object} details — { mode, results: [...] }
- * @returns {Array<{id: string, agent: string, task: string, status: string, usage: object, model: string, messages: Array}>}
+ * @returns {Array<{id: string, toolCallId: string, index: number, lazy: boolean, agent: string, task: string, status: string, usage: object, model: string, messages: Array}>}
  */
 export function extractSubagentViews(toolCallId, details) {
   if (!details?.results) return [];
   return details.results.map((r, i) => ({
     id: `${toolCallId}-${i}`,
+    toolCallId,
+    index: i,
+    lazy: r.messages === undefined,
     agent: r.agent || "unknown",
     task: r.task || "",
     status: subagentStatus(r),
@@ -167,6 +172,27 @@ export function extractSubagentViews(toolCallId, details) {
     model: r.model || "",
     messages: r.messages || [],
   }));
+}
+
+/**
+ * Subagent details without the transcripts (`results[i].messages`), for the
+ * payloads shipped on session open (history, attach replay); everything else
+ * is kept. The UI reads a transcript only when the user opens it. Returns new
+ * objects: `details` is pi's own object (also persisted and returned by
+ * getBranch()), so it must never be mutated.
+ * @param {object} details
+ * @returns {object}
+ */
+export function slimSubagentDetails(details) {
+  if (!Array.isArray(details?.results)) return details;
+  return {
+    ...details,
+    results: details.results.map((r) => {
+      if (!r || typeof r !== "object") return r;
+      const { messages: _messages, ...rest } = r;
+      return rest;
+    }),
+  };
 }
 
 /**

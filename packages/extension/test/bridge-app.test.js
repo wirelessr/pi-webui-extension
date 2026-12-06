@@ -61,6 +61,8 @@ function createMockDeps(overrides = {}) {
 	openSession: (sessionId, name, cwd) => { calls.openSession.push({ sessionId, name, cwd }); return { pid: 88888 }; },
 		killSession: (pid) => { calls.killSession.push(pid); return true; },
 		readSessionHistory: async () => ({ history: [], total: 0 }),
+		getSubagentEnd: () => null,
+		getBranch: () => [],
 		computeUsageStats: () => ({
 			inputTokens: 100, outputTokens: 200, cacheReadTokens: 50,
 			cacheWriteTokens: 10, cacheHitRate: 33.3, totalCost: 0.01,
@@ -271,6 +273,46 @@ test("GET /api/history forwards before/align and returns start", async () => {
 	assert.strictEqual(res.status, 200);
 	assert.strictEqual((await res.json()).start, 4);
 	assert.deepStrictEqual(seen, { limit: 5, offset: 0, opts: { align: "turn", before: 7 } });
+});
+
+// ── GET /api/subagent-messages: a finished subagent's transcript on demand ──
+
+const saMessages = (tag) => [{ role: "assistant", content: [{ type: "text", text: tag }] }];
+const saDetails = (tag) => ({ mode: "parallel", results: [{ agent: "a", messages: saMessages(`${tag}0`) }, { agent: "b", messages: saMessages(`${tag}1`) }] });
+
+test("GET /api/subagent-messages serves the current turn's buffered end first", async () => {
+	const seen = [];
+	const app = createBridgeApp(createMockDeps({
+		getSubagentEnd: (id) => { seen.push(id); return id === "tc1" ? { type: "tool_execution_end", toolCallId: "tc1", result: { details: saDetails("buf") } } : null; },
+		getBranch: () => { throw new Error("branch must not be read when the buffer has it"); },
+	}));
+	const res = await app.fetch(req("/api/subagent-messages?toolCallId=tc1&index=1"));
+	assert.strictEqual(res.status, 200);
+	assert.deepStrictEqual(await res.json(), { messages: saMessages("buf1") });
+	assert.deepStrictEqual(seen, ["tc1"]);
+});
+
+test("GET /api/subagent-messages falls back to the toolResult in the active branch", async () => {
+	const branch = [{ type: "message", id: "e", message: { role: "toolResult", toolCallId: "tc2", toolName: "subagent", details: saDetails("hist") } }];
+	const app = createBridgeApp(createMockDeps({ getBranch: () => branch }));
+	const res = await app.fetch(req("/api/subagent-messages?toolCallId=tc2&index=0"));
+	assert.strictEqual(res.status, 200);
+	assert.deepStrictEqual(await res.json(), { messages: saMessages("hist0") });
+});
+
+test("GET /api/subagent-messages answers 404 when neither the buffer nor the branch has it", async () => {
+	const app = createBridgeApp(createMockDeps());
+	const res = await app.fetch(req("/api/subagent-messages?toolCallId=gone&index=0"));
+	assert.strictEqual(res.status, 404);
+	assert.ok((await res.json()).error);
+});
+
+test("GET /api/subagent-messages rejects a missing toolCallId or a bad index", async () => {
+	const app = createBridgeApp(createMockDeps());
+	for (const qs of ["index=0", "toolCallId=tc1", "toolCallId=tc1&index=x", "toolCallId=tc1&index=-1"]) {
+		const res = await app.fetch(req(`/api/subagent-messages?${qs}`));
+		assert.strictEqual(res.status, 400, qs);
+	}
 });
 
 test("GET /api/file serves an allowlisted file the agent wrote", async () => {
