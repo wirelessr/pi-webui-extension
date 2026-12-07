@@ -30,6 +30,9 @@ let iso, build, work, failed = false;
 const check = (name, ok, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${name} ${detail}`); if (!ok) failed = true; };
 
 function cleanup() {
+  // Each pi shell leads its own group (detached): kill the group so the pipeline's
+  // `tail -f /dev/null` goes with it. Non-leaders (hub, Chrome) just get ESRCH.
+  for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} }
   for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
   try {
     for (const f of readdirSync(iso).filter((f) => f.endsWith(".json"))) {
@@ -89,7 +92,7 @@ async function main() {
   spawnSync("npm", ["install", "--omit=dev"], { cwd: build, stdio: "ignore" });
 
   const piCmd = `tail -f /dev/null | pi --no-extensions -e '${build}/index.ts' --mode rpc --session '${sessionFile}' 2>&1 1>/dev/null >> '${iso}/bridge.log'`;
-  procs.push(spawn("sh", ["-c", piCmd], { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, stdio: "ignore" }));
+  procs.push(spawn("sh", ["-c", piCmd], { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, detached: true, stdio: "ignore" }));
 
   let port;
   for (let i = 0; i < 40 && !port; i++) {
@@ -150,5 +153,5 @@ async function main() {
   check("every turn's tool result rendered", (await evalPage(`return document.querySelectorAll('#messages .tool-result').length`)) === TURNS);
 }
 
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanup(); process.exit(130); });
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { cleanup(); process.exit(130); });
 main().catch((e) => { console.error("FAIL harness error:", e.message); failed = true; }).finally(() => { cleanup(); process.exit(failed ? 1 : 0); });

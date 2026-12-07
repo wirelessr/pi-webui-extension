@@ -40,6 +40,9 @@ let iso, build, work;
 function log(...a) { console.log("[repro-steer]", ...a); }
 
 function cleanup() {
+  // Each pi shell leads its own group (detached): kill the group so the pipeline's
+  // `tail -f /dev/null` goes with it. Non-leaders (hub, Chrome) just get ESRCH.
+  for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} }
   for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
   try {
     for (const f of readdirSync(iso).filter((f) => f.endsWith(".json"))) {
@@ -250,7 +253,7 @@ async function main() {
   log("spawning two throwaway pi sessions…");
   const spawnPi = (name) => procs.push(spawn("sh", ["-c",
     `tail -f /dev/null | pi --no-extensions -e '${build}/index.ts' --mode rpc -n '${name}' >> '${iso}/bridge.log' 2>&1`],
-    { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, detached: false, stdio: "ignore" }));
+    { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, detached: true, stdio: "ignore" }));
   spawnPi("repro-steer");
   await sleep(1200);
   spawnPi("repro-steer-standalone");
@@ -508,6 +511,6 @@ async function main() {
 
 // Ctrl-C / kill must also clean up — otherwise the throwaway pi survives as an
 // orphan holding its port. .then/.catch below only cover normal exit.
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanup(); process.exit(130); });
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { cleanup(); process.exit(130); });
 
 main().then(() => { cleanup(); process.exit(process.exitCode ?? 0); }).catch((e) => { console.error("[repro-steer] ERROR", e); cleanup(); process.exit(2); });

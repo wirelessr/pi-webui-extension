@@ -32,6 +32,9 @@ let iso, build, work;
 function log(...a) { console.log("[repro]", ...a); }
 
 function cleanup() {
+  // Each pi shell leads its own group (detached): kill the group so the pipeline's
+  // `tail -f /dev/null` goes with it. Non-leaders (hub, Chrome) just get ESRCH.
+  for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch {} }
   for (const p of procs) { try { p.kill("SIGKILL"); } catch {} }
   // Kill isolated pi by BOTH discovery pids: `pid` is the `sh -c` pipeline
   // wrapper, `piPid` is the real `pi` child. SIGKILLing the shell does not
@@ -91,7 +94,7 @@ async function main() {
 
   log("spawning throwaway pi session…");
   const piCmd = `tail -f /dev/null | pi --no-extensions -e '${build}/index.ts' --mode rpc -n 'repro-scroll' 2>&1 1>/dev/null >> '${iso}/bridge.log'`;
-  procs.push(spawn("sh", ["-c", piCmd], { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, detached: false, stdio: "ignore" }));
+  procs.push(spawn("sh", ["-c", piCmd], { cwd: work, env: { ...process.env, PI_BRIDGE_DIR: iso }, detached: true, stdio: "ignore" }));
 
   // wait for discovery file
   let port, sid;
@@ -199,6 +202,6 @@ async function main() {
 
 // Ctrl-C / kill must also clean up — otherwise the throwaway pi survives as an
 // orphan holding its port. .then/.catch below only cover normal exit.
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanup(); process.exit(130); });
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { cleanup(); process.exit(130); });
 
 main().then(() => { cleanup(); process.exit(0); }).catch((e) => { console.error("[repro] ERROR", e); cleanup(); process.exit(1); });
