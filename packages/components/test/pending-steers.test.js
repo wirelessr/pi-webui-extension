@@ -19,6 +19,18 @@ describe("pendingDrainIndex", () => {
       assert.equal(pendingDrainIndex(c.list, c.text), c.expected);
     });
   }
+
+  const replayCases = [
+    { name: "replayed echo with no exact match drains nothing", list: [f("queued")], text: "old steer", expected: -1 },
+    { name: "replayed echo, only steers pending, no match → -1 (no oldest-steer fallback)", list: [s("a"), s("b")], text: "expanded", expected: -1 },
+    { name: "replayed echo still drains an exact match", list: [s("a"), f("b")], text: "b", expected: 1 },
+    { name: "replayed echo, empty list → -1", list: [], text: "a", expected: -1 },
+  ];
+  for (const c of replayCases) {
+    test(c.name, () => {
+      assert.equal(pendingDrainIndex(c.list, c.text, true), c.expected);
+    });
+  }
 });
 
 describe("pendingCaption", () => {

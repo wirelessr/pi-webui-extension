@@ -265,10 +265,15 @@ export function createTurnLifecycle(opts = {}) {
     /**
      * Snapshot of the replay buffer (coalesced), as replayed to a late viewer:
      * finished subagent ends are copies without transcripts (the client
-     * fetches one on open). The buffered events themselves are untouched.
+     * fetches one on open), and user_message echoes are tagged `replayed` so the
+     * client does not take an old, already-drained steer for the injection of a
+     * message still queued in pi. The buffered events themselves are untouched.
      */
     bufferedEvents: () =>
-      buffer.map((ev) => (isSubagentEnd(ev) ? { ...ev, result: { ...ev.result, details: slimSubagentDetails(ev.result.details) } } : ev)),
+      buffer.map((ev) => {
+        if (ev.type === "user_message") return { ...ev, replayed: true };
+        return isSubagentEnd(ev) ? { ...ev, result: { ...ev.result, details: slimSubagentDetails(ev.result.details) } } : ev;
+      }),
 
     /**
      * The full buffered end of a finished subagent call in this turn, or null.

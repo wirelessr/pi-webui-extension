@@ -270,11 +270,13 @@ import { formatStats } from "./utils.js";
   }
 
   function addPendingSteer(text, kind) { pendingSteers.push({ text, kind }); renderPendingSteers(); }
-  function removePendingSteerOnEcho(text) {
+  function removePendingSteerOnEcho(text, replayed = false) {
     if (pendingSteers.length === 0) return;
-    // See pendingDrainIndex for the match order. FIFO-safe: pending is only
-    // non-empty mid-turn, so one echo == one drain.
-    pendingSteers.splice(pendingDrainIndex(pendingSteers, text), 1);
+    // See pendingDrainIndex for the match order. A live echo is FIFO-safe (one
+    // echo == one drain); a replayed one may be an already-drained steer.
+    const i = pendingDrainIndex(pendingSteers, text, replayed);
+    if (i === -1) return;
+    pendingSteers.splice(i, 1);
     renderPendingSteers();
   }
   function removePendingSteerByText(text, kind) {
@@ -483,7 +485,7 @@ import { formatStats } from "./utils.js";
   function onStreamEvent(event) {
     // A user_message echo means pi injected a steer — drop its pending chip.
     if (event.type === "user_message" && typeof event.text === "string") {
-      removePendingSteerOnEcho(event.text);
+      removePendingSteerOnEcho(event.text, event.replayed === true);
     }
     // Attaching mid-turn means agent_start already streamed before we
     // connected — lazily open an assistant message on the first event,

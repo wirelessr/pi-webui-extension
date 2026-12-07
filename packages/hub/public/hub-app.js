@@ -378,7 +378,9 @@ import { formatStats } from "/utils.js";
       // drop the matching optimistic pending-steer chip. Harmless for the
       // opening prompt (no pending entry matches). Runs on both live and replay.
       if (event.type === "user_message" && typeof event.text === "string") {
-        removePendingSteerOnEcho(sessionId, event.text);
+        // `replayed` is set by the bridge on buffer-replay events: those include
+        // steers already drained live, so they only drain on an exact match.
+        removePendingSteerOnEcho(sessionId, event.text, event.replayed === true);
         // A user_message arriving while an assistant message is active is a
         // mid-turn steer (the opening prompt's arrives before any assistant).
         // A steer ends the current assistant sub-message and starts a new one,
@@ -1069,13 +1071,16 @@ import { formatStats } from "/utils.js";
   }
 
   // Drain one pending entry when pi echoes a user_message back (it was injected);
-  // see pendingDrainIndex for the match order. FIFO-safe: while pending is
-  // non-empty a turn is running and its only user_messages are ours (the
-  // opening prompt echoes when pending is empty), so one echo == one drain.
-  function removePendingSteerOnEcho(sessionId, text) {
+  // see pendingDrainIndex for the match order. FIFO-safe for live echoes: while
+  // pending is non-empty a turn is running and its only live user_messages are
+  // ours (the opening prompt echoes when pending is empty), so one echo == one
+  // drain. A replayed echo (attach) can be an older, already-drained one.
+  function removePendingSteerOnEcho(sessionId, text, replayed = false) {
     const list = pendingSteers.get(sessionId);
     if (!list || list.length === 0) return false;
-    list.splice(pendingDrainIndex(list, text), 1);
+    const i = pendingDrainIndex(list, text, replayed);
+    if (i === -1) return false;
+    list.splice(i, 1);
     if (list.length === 0) pendingSteers.delete(sessionId);
     if (sessionId === activeSessionId) renderQueue();
     return true;

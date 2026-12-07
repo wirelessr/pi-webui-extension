@@ -334,6 +334,17 @@ describe("replay buffer", () => {
     assert.equal(lc.bufferedCount(), 2);
   });
 
+  test("bufferedEvents tags user_message echoes as replayed without touching the buffer", () => {
+    const { lc } = makeLifecycle();
+    lc.beginTurn();
+    lc.agentStart();
+    const echo = { type: "user_message", text: "steer" };
+    lc.recordEvent(echo);
+    lc.recordEvent({ type: "text_delta", delta: "a" });
+    assert.deepEqual(lc.bufferedEvents(), [{ type: "user_message", text: "steer", replayed: true }, { type: "text_delta", delta: "a" }]);
+    assert.equal(echo.replayed, undefined);
+  });
+
   test("bufferedEvents returns a snapshot, not the live array", () => {
     const { lc } = makeLifecycle();
     lc.beginTurn();

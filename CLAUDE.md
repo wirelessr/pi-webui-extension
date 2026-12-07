@@ -182,7 +182,11 @@ Scheduled `pi -p` jobs. Files live under `BRIDGE_DIR/cron/`, outside git: `cron-
 - **Re-attach replays the turn**: a web-initiated turn's events are buffered on the
   bridge for the whole turn and replayed per joiner on `/api/stream/attach`. Buffer
   resets at `agent_start`. `GET /api/stream/attach` answering 409 is benign (idle, nothing
-  buffered); it is probed on every session init.
+  buffered); it is probed on every session init. Replayed `user_message` echoes carry
+  `replayed: true` and drain a pending chip only on an exact text match (a live echo also
+  falls back to the oldest entry). Known limits: a replayed echo with the same text as a
+  still-queued chip drains it; a skill/template-expanded steer injected while away keeps
+  its chip until `session_done` (hub) or a manual clear (standalone).
 - **Busy-time sends**: no hub-side queue. A send while busy is proxied to the bridge's
   `/api/steer` (Option/Cmd/Ctrl+Enter sends a follow-up); the "waiting" chips are
   per-tab browser state. A failed send drops the chip and alerts.
