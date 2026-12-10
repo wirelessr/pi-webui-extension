@@ -26,16 +26,16 @@ import {
   listSessionFileIds,
   sessionShellArgv,
 } from "@wirelessr/pi-webui-components/session-spawn.js";
-import { normalizeState, pruneState } from "../public/hub-state-logic.js";
+import { mergePinned, normalizeState, pruneState } from "../public/hub-state-logic.js";
 import { createCronRunner } from "./cron-runner.js";
 import { spawnDetached } from "./detached-spawn.js";
 import {
   buildSessionList,
   diffBusyTransitions,
-  lastMessageTimestamp,
   parseProxyPath,
   pickSession,
   readWakes,
+  scanSessionActivity,
   updateUnread,
 } from "./hub-helpers.js";
 
@@ -90,11 +90,10 @@ function listSessions() {
   return buildSessionList(discoveries, isPidAlive, sessionActivityMs);
 }
 
-// Last conversation time of a session file. Cached on (mtime, size) so the tail
-// is only re-read when the file changed; listSessions runs on every request.
+// Last user-input time of a session file. Cached on (mtime, size) so the file
+// is only re-read when it changed, and then only the appended bytes (see
+// scanSessionActivity); listSessions runs on every request.
 const activityCache = new Map();
-const TAIL_START = 64 * 1024;
-const TAIL_MAX = 16 * 1024 * 1024;
 function sessionActivityMs(file) {
   let st;
   try {
@@ -104,28 +103,24 @@ function sessionActivityMs(file) {
   }
   const hit = activityCache.get(file);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.at;
-  let at = null;
+  // No user entry read (a long autonomous turn) keeps the last known time;
+  // null (none ever seen) lets buildSessionList fall back to startedAt.
+  let scan = { at: hit?.at ?? null, scannedTo: null };
   try {
     const fd = openSync(file, "r");
     try {
-      // A conversation entry can be huge (tool output), so widen the tail until
-      // one is found or the whole file has been read.
-      for (let len = TAIL_START; at == null; len *= 4) {
-        const n = Math.min(len, st.size);
-        const buf = Buffer.alloc(n);
-        readSync(fd, buf, 0, n, st.size - n);
-        at = lastMessageTimestamp(buf.toString("utf-8"), n === st.size);
-        if (n === st.size || len >= TAIL_MAX) break;
-      }
+      scan = scanSessionActivity(hit, st.size, (position, length) => {
+        const buf = Buffer.alloc(length);
+        return buf.subarray(0, readSync(fd, buf, 0, length, position));
+      });
     } finally {
       closeSync(fd);
     }
   } catch {
-    // unreadable: fall through to mtime
+    // unreadable: keep the previous value
   }
-  at ??= st.mtimeMs; // no conversation yet (fresh session): file creation time
-  activityCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, at });
-  return at;
+  activityCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, ...scan });
+  return scan.at;
 }
 
 // ── Hub state (sidebar order + groups) ──
@@ -138,9 +133,10 @@ function loadHubState() {
   }
 }
 
-// Persist normalized+pruned state atomically (write temp, then rename).
+// Persist normalized+pruned state atomically (write temp, then rename). A body
+// without `pinned` (a tab on an older client) keeps the stored pins.
 function saveHubState(rawState, liveIds) {
-  const state = pruneState(normalizeState(rawState), liveIds);
+  const state = pruneState(normalizeState(mergePinned(rawState, loadHubState().pinned)), liveIds);
   const tmp = `${HUB_STATE_PATH}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(state));
   renameSync(tmp, HUB_STATE_PATH);

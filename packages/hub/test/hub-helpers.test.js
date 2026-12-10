@@ -4,9 +4,11 @@ import {
   buildSessionList,
   diffBusyTransitions,
   lastMessageTimestamp,
+  lastUserMessageTimestamp,
   parseProxyPath,
   pickSession,
   readWakes,
+  scanSessionActivity,
   updateUnread,
 } from "../src/hub-helpers.js";
 
@@ -220,6 +222,116 @@ describe("lastMessageTimestamp", () => {
     const partial = `${msg("2026-05-05T00:00:00Z").slice(20)}\n${info("2026-06-01T00:00:00Z")}`;
     assert.equal(lastMessageTimestamp(partial, false), null); // the cut message is not trusted
     assert.equal(lastMessageTimestamp(`${partial}\n${msg("2026-05-06T00:00:00Z")}`, false), Date.parse("2026-05-06T00:00:00Z"));
+  });
+});
+
+describe("lastUserMessageTimestamp", () => {
+  const msg = (role, ts) => JSON.stringify({ type: "message", timestamp: ts, message: { role } });
+  const U = "2026-01-01T00:00:00Z";
+  const cases = [
+    // agent output streaming after the user's send must not count as activity
+    { name: "later assistant and toolResult entries are ignored", text: [msg("user", U), msg("assistant", "2026-01-02T00:00:00Z"), msg("toolResult", "2026-01-03T00:00:00Z")], want: U },
+    { name: "takes the last user entry", text: [msg("user", "2025-12-01T00:00:00Z"), msg("assistant", "2025-12-02T00:00:00Z"), msg("user", U)], want: U },
+    { name: "non-message entries with a user role are ignored", text: [msg("user", U), JSON.stringify({ type: "custom", timestamp: "2026-02-01T00:00:00Z", message: { role: "user" } })], want: U },
+    { name: "an entry without message is ignored", text: [msg("user", U), JSON.stringify({ type: "message", timestamp: "2026-02-01T00:00:00Z" })], want: U },
+    { name: "null when only agent entries", text: [msg("assistant", U)], want: null },
+    { name: "null on empty text", text: [""], want: null },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.equal(lastUserMessageTimestamp(c.text.join("\n"), true), c.want && Date.parse(c.want)));
+  }
+  test("a tail starting mid-file drops its partial first line", () => {
+    assert.equal(lastUserMessageTimestamp(`${msg("user", U).slice(10)}\n${msg("assistant", U)}`, false), null);
+  });
+});
+
+describe("scanSessionActivity", () => {
+  // A non-ASCII payload keeps byte offsets and string lengths apart.
+  const line = (role, ts) => `${JSON.stringify({ type: "message", timestamp: ts, message: { role, content: "名前" } })}\n`;
+  const OLD = "2025-12-01T00:00:00Z";
+  const U = "2026-01-01T00:00:00Z";
+  const A = "2026-01-02T00:00:00Z";
+  const at = (ts) => Date.parse(ts);
+  const bytes = (s) => Buffer.byteLength(s);
+  // A synthetic file that records which byte ranges were read.
+  const file = (text) => {
+    const buf = Buffer.from(text);
+    const reads = [];
+    return { size: buf.length, reads, read: (pos, len) => { reads.push([pos, len]); return buf.subarray(pos, pos + len); } };
+  };
+  const scan = (prev, text, opts) => {
+    const f = file(text);
+    return { ...scanSessionActivity(prev, f.size, f.read, opts), reads: f.reads, size: f.size };
+  };
+
+  describe("full tail scan (no usable previous scan)", () => {
+    const prior = line("user", OLD);
+    const cases = [
+      { name: "no previous scan", prev: undefined },
+      { name: "file shrank", prev: { size: 10_000, scannedTo: 10_000, at: at(OLD) } },
+      { name: "same size, rewritten", prev: { size: bytes(prior + line("user", U) + line("assistant", A)), scannedTo: 5, at: at(OLD) } },
+      { name: "previous scan had no line boundary", prev: { size: 1, scannedTo: null, at: at(OLD) } },
+    ];
+    for (const c of cases) {
+      test(c.name, () => {
+        const text = prior + line("user", U) + line("assistant", A);
+        const r = scan(c.prev, text);
+        assert.deepEqual([r.at, r.scannedTo, r.reads], [at(U), r.size, [[0, r.size]]]);
+      });
+    }
+    test("widens the tail past a huge agent entry", () => {
+      const text = line("user", U) + line("assistant", A) + line("toolResult", A);
+      const r = scan(undefined, text, { tailStart: 8 });
+      assert.equal(r.at, at(U));
+      assert.deepEqual(r.reads.map(([, len]) => len), [8, 32, 128, r.size]);
+    });
+    test("tail cap without a user entry keeps the previous time", () => {
+      const text = line("user", U) + line("assistant", A);
+      const r = scan({ size: 1, scannedTo: null, at: at(OLD) }, text, { tailStart: 8, tailMax: 8 });
+      assert.deepEqual([r.at, r.scannedTo], [at(OLD), r.size]);
+    });
+    test("tail cap with no user entry ever seen is null", () => {
+      assert.equal(scan(undefined, line("assistant", A), { tailStart: 8, tailMax: 8 }).at, null);
+    });
+    test("a window inside one line has no boundary to resume from", () => {
+      const r = scan(undefined, `${line("user", U)}${"x".repeat(64)}`, { tailStart: 8, tailMax: 8 });
+      assert.equal(r.scannedTo, null);
+    });
+    test("a whole file without a newline resumes from its start", () => {
+      const r = scan(undefined, line("user", U).trimEnd());
+      assert.deepEqual([r.at, r.scannedTo], [at(U), 0]);
+    });
+    test("an empty file", () => {
+      assert.deepEqual(scanSessionActivity(undefined, 0, () => Buffer.alloc(0)), { at: null, scannedTo: 0 });
+    });
+  });
+
+  describe("incremental scan of the appended bytes", () => {
+    const base = line("user", OLD) + line("assistant", OLD);
+    const prev = { size: bytes(base), scannedTo: bytes(base), at: at(OLD) };
+    test("reads only from the previous boundary", () => {
+      const r = scan(prev, base + line("assistant", A));
+      assert.deepEqual(r.reads, [[prev.scannedTo, r.size - prev.scannedTo]]);
+    });
+    test("a complete first line that is a user entry is not lost", () => {
+      const r = scan(prev, base + line("user", U) + line("assistant", A));
+      assert.deepEqual([r.at, r.scannedTo], [at(U), r.size]);
+    });
+    test("no user entry in the appended bytes keeps the previous time", () => {
+      const r = scan(prev, base + line("assistant", A) + line("toolResult", A));
+      assert.deepEqual([r.at, r.scannedTo], [at(OLD), r.size]);
+    });
+    test("a trailing partial line is not parsed and is rescanned next time", () => {
+      const partial = base + line("assistant", A) + line("user", U).trimEnd();
+      const first = scan(prev, partial);
+      assert.deepEqual([first.at, first.scannedTo], [at(OLD), bytes(base + line("assistant", A))]);
+      const second = scan({ size: first.size, scannedTo: first.scannedTo, at: first.at }, `${partial}\n`);
+      assert.deepEqual([second.at, second.scannedTo, second.reads[0][0]], [at(U), second.size, first.scannedTo]);
+    });
+    test("a previous scan that stopped before a partial line rereads it", () => {
+      const r = scan({ size: bytes(base) + 3, scannedTo: bytes(base), at: at(OLD) }, base + line("user", U));
+      assert.deepEqual([r.at, r.reads[0][0]], [at(U), bytes(base)]);
+    });
   });
 });
 

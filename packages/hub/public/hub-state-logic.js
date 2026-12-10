@@ -13,13 +13,17 @@
  *       { type: "session", id: "<sessionId>" },
  *       { type: "group", id: "<groupId>", name, collapsed, members: ["<sessionId>", ...] },
  *       ...
- *     ]
+ *     ],
+ *     pinned: ["<sessionId>", ...]
  *   }
  * A given session id appears exactly once — either as a top-level session item
- * or inside one group's members.
+ * or inside one group's members. `pinned` is in pin order and independent of
+ * membership: a pinned session keeps its place in items (so unpin returns it to
+ * its group) and is only lifted out at render time (see displayLayout). It is
+ * not pruned against live ids, so a pin survives a reload gap or close/resume.
  */
 
-export const EMPTY_STATE = { items: [] };
+export const EMPTY_STATE = { items: [], pinned: [] };
 
 function normGroup(raw, seen) {
   const members = [];
@@ -36,7 +40,7 @@ function normGroup(raw, seen) {
 
 /** Coerce an arbitrary parsed blob into the canonical shape, dropping garbage. */
 export function normalizeState(raw) {
-  if (!raw || typeof raw !== "object" || !Array.isArray(raw.items)) return { items: [] };
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.items)) return { items: [], pinned: [] };
   const items = [];
   const seen = new Set(); // session ids already placed (dedupe across the tree)
   for (const it of raw.items) {
@@ -48,7 +52,17 @@ export function normalizeState(raw) {
       items.push({ type: "session", id: it.id });
     }
   }
-  return { items };
+  const pinned = Array.isArray(raw.pinned) ? [...new Set(raw.pinned.filter((id) => typeof id === "string"))] : [];
+  return { items, pinned };
+}
+
+/**
+ * A client that predates `pinned` PUTs state without it; keep the stored pins
+ * then instead of erasing them. An array (including []) is the client's choice.
+ */
+export function mergePinned(raw, storedPinned) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw.pinned)) return raw;
+  return { ...raw, pinned: storedPinned };
 }
 
 /** Drop dead sessions from top-level items and from group members. */
@@ -62,12 +76,13 @@ export function pruneState(state, liveIds) {
       items.push(it);
     }
   }
-  return { items };
+  return { ...state, items };
 }
 
 /**
  * The render list: state items with dead sessions removed, plus any new live
  * sessions (not present anywhere in state) appended as top-level sessions.
+ * Pinned sessions are left out: the sidebar shows them in their own section.
  *
  * With `lastActive` (Map sessionId -> ms) the list is ordered most recent
  * first: group members by their own time, top-level items (sessions and
@@ -83,7 +98,10 @@ export function displayLayout(state, liveIds, lastActive) {
     else known.add(it.id);
   }
   const appended = liveIds.filter((id) => !known.has(id)).map((id) => ({ type: "session", id }));
-  const items = [...pruned, ...appended];
+  const pinned = new Set(state.pinned ?? []);
+  const items = [...pruned, ...appended]
+    .filter((it) => it.type === "group" || !pinned.has(it.id))
+    .map((it) => (it.type === "group" ? { ...it, members: it.members.filter((id) => !pinned.has(id)) } : it));
   if (!lastActive) return items;
   const at = (id) => lastActive.get(id) ?? 0;
   const byRecent = (a, b) => b.t - a.t;
@@ -121,15 +139,15 @@ export function bucketByAge(items, lastActive, now) {
 }
 
 export function addGroup(state, group) {
-  return { items: [...state.items, { type: "group", id: group.id, name: group.name, collapsed: false, members: [] }] };
+  return { ...state, items: [...state.items, { type: "group", id: group.id, name: group.name, collapsed: false, members: [] }] };
 }
 
 export function renameGroup(state, id, name) {
-  return { items: state.items.map((it) => (it.type === "group" && it.id === id ? { ...it, name } : it)) };
+  return { ...state, items: state.items.map((it) => (it.type === "group" && it.id === id ? { ...it, name } : it)) };
 }
 
 export function setGroupCollapsed(state, id, collapsed) {
-  return { items: state.items.map((it) => (it.type === "group" && it.id === id ? { ...it, collapsed } : it)) };
+  return { ...state, items: state.items.map((it) => (it.type === "group" && it.id === id ? { ...it, collapsed } : it)) };
 }
 
 // Remove a group; its members become top-level sessions inline at its position
@@ -143,7 +161,7 @@ export function removeGroup(state, id) {
       items.push(it);
     }
   }
-  return { items };
+  return { ...state, items };
 }
 
 /**
@@ -167,7 +185,16 @@ export function moveToGroup(state, sid, gid) {
   }
   if (target) target.members.push(sid);
   else items.push({ type: "session", id: sid });
-  return { items };
+  return { ...state, items };
+}
+
+export function pinSession(state, sid) {
+  const pinned = state.pinned ?? [];
+  return { ...state, pinned: pinned.includes(sid) ? pinned : [...pinned, sid] };
+}
+
+export function unpinSession(state, sid) {
+  return { ...state, pinned: (state.pinned ?? []).filter((id) => id !== sid) };
 }
 
 /**

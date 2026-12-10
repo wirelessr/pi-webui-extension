@@ -16,7 +16,7 @@ import { createChat } from "/chat.js";
 import { createCommandsView } from "/commands.js";
 import { createCronPanel } from "/cron-panel.js";
 import { doInit, doModelCommand, doSendPrompt, doStop, parseModelCommand, parseResumeCommand } from "/flow.js";
-import { addGroup, bucketByAge, decideStreamReconcile, displayLayout, moveToGroup, removeGroup, renameGroup, setGroupCollapsed } from "/hub-state-logic.js";
+import { addGroup, bucketByAge, decideStreamReconcile, displayLayout, moveToGroup, pinSession, removeGroup, renameGroup, setGroupCollapsed, unpinSession } from "/hub-state-logic.js";
 import { createInput } from "/input.js";
 import { createMobileNav } from "/mobile-nav.js";
 import { createModelView } from "/model-view.js";
@@ -51,7 +51,7 @@ import { formatStats } from "/utils.js";
   // subscriber syncs the aliases below and re-renders the sidebar + queue.
   // Reads still use the aliases. EVERY write to sessions/activeSessionId/hubState
   // MUST go through setState — a direct assignment would desync the store.
-  const view = createStore({ sessions: [], activeSessionId: null, hubState: { items: [] } });
+  const view = createStore({ sessions: [], activeSessionId: null, hubState: { items: [], pinned: [] } });
   let sessions = view.get().sessions;
   let activeSessionId = view.get().activeSessionId;
   let hubState = view.get().hubState; // interleaved sidebar layout (sessions + groups)
@@ -651,14 +651,18 @@ import { formatStats } from "/utils.js";
 
   // ── Session sidebar ──
 
-  // First live session in display order (for auto-selecting on load).
   // Display order is derived from activity (newest first); see displayLayout.
   const sidebarActivity = () => new Map(sessions.map((s) => [s.sessionId, s.lastActiveAt ?? 0]));
   function sidebarLayout() {
     return displayLayout(hubState, sessions.map((s) => s.sessionId), sidebarActivity());
   }
 
+  // First live session in display order (for auto-selecting on load): the
+  // Pinned section renders above the layout, so a live pin wins in pin order.
   function firstLiveSessionId() {
+    const live = new Set(sessions.map((s) => s.sessionId));
+    const pinned = (hubState.pinned ?? []).find((id) => live.has(id));
+    if (pinned) return pinned;
     for (const it of sidebarLayout()) {
       if (it.type === "session") return it.id;
       if (it.type === "group" && it.members.length) return it.members[0];
@@ -666,10 +670,10 @@ import { formatStats } from "/utils.js";
     return sessions[0]?.sessionId;
   }
 
-  function makeSessionEl(s) {
+  function makeSessionEl(s, { pinned = false } = {}) {
     const el = document.createElement("div");
     el.className = "session-item";
-    el.draggable = true;
+    el.draggable = !pinned;
     el.dataset.sid = s.sessionId;
     if (s.sessionId === activeSessionId) el.classList.add("current");
     const name = s.sessionName || s.sessionId?.slice(0, 8) || "unknown";
@@ -703,6 +707,9 @@ import { formatStats } from "/utils.js";
       mobileNav.switchView("chat"); // no-op on desktop; mobile shows one panel at a time
     });
     el.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); showSessionMenu(s, e.clientX, e.clientY); });
+    // A pinned row sits outside its group in the DOM, so a drag ending there
+    // would read as "ungrouped" in commitMembership and drop the membership.
+    if (pinned) return el;
     el.addEventListener("dragstart", (e) => { e.stopPropagation(); draggingSid = s.sessionId; el.classList.add("dragging"); });
     el.addEventListener("dragend", () => {
       el.classList.remove("dragging");
@@ -765,6 +772,14 @@ import { formatStats } from "/utils.js";
     $sessionsList.innerHTML = "";
     if (!sessions.length) { $sessionsList.innerHTML = '<div class="cmd-empty">No active sessions</div>'; return; }
     const byId = new Map(sessions.map((s) => [s.sessionId, s]));
+    const pinned = (hubState.pinned ?? []).filter((id) => byId.has(id));
+    if (pinned.length) {
+      const divider = document.createElement("div");
+      divider.className = "sidebar-divider";
+      divider.textContent = "Pinned";
+      $sessionsList.appendChild(divider);
+      for (const id of pinned) $sessionsList.appendChild(makeSessionEl(byId.get(id), { pinned: true }));
+    }
     // Sessions and groups are peers in one ordered list, rendered as direct
     // children of the sidebar so they reorder together.
     for (const section of bucketByAge(sidebarLayout(), sidebarActivity(), Date.now())) {
@@ -1183,6 +1198,11 @@ import { formatStats } from "/utils.js";
     const sep = () => { const d = document.createElement("div"); d.className = "ctx-sep"; menu.appendChild(d); };
 
     add("Rename", () => handleRename(s));
+    if ((hubState.pinned ?? []).includes(s.sessionId)) {
+      add("Unpin", () => { setState({ hubState: unpinSession(hubState, s.sessionId) }); persistHubState(); });
+    } else {
+      add("Pin", () => { setState({ hubState: pinSession(hubState, s.sessionId) }); persistHubState(); });
+    }
 
     sep();
     const groups = hubState.items.filter((it) => it.type === "group");

@@ -31,8 +31,8 @@ export function pickSession(sessions, id) {
  * Build the browser-facing session list from raw discovery-file contents.
  * Keeps only live sessions (pid alive), dedupes by sessionId keeping the
  * newest (highest startedAt), sorts most-recently-active first (port breaks
- * ties). Activity = time of the session's last conversation entry (see
- * lastMessageTimestamp), falling back to startedAt for a session with no file.
+ * ties). Activity = time of the session's last user entry (see
+ * lastUserMessageTimestamp), falling back to startedAt when it is unknown.
  *
  * @param {Array<object>} discoveries — parsed discovery file objects
  * @param {(pid: number) => boolean} isPidAlive
@@ -112,6 +112,23 @@ export function diffBusyTransitions(prevBusy, current) {
  * @returns {number|null}
  */
 export function lastMessageTimestamp(text, startsAtFileStart) {
+  return lastEntryTimestamp(text, startsAtFileStart, () => true);
+}
+
+/**
+ * Like lastMessageTimestamp, but only entries the user sent count. Agent output
+ * (assistant, tool results) streams in continuously and must not reorder the
+ * sidebar while several sessions run at once.
+ *
+ * @param {string} text
+ * @param {boolean} startsAtFileStart
+ * @returns {number|null}
+ */
+export function lastUserMessageTimestamp(text, startsAtFileStart) {
+  return lastEntryTimestamp(text, startsAtFileStart, (entry) => entry.message?.role === "user");
+}
+
+function lastEntryTimestamp(text, startsAtFileStart, keep) {
   const lines = text.split("\n");
   if (!startsAtFileStart) lines.shift();
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -122,11 +139,51 @@ export function lastMessageTimestamp(text, startsAtFileStart) {
     } catch {
       continue;
     }
-    if (entry?.type !== "message") continue;
+    if (entry?.type !== "message" || !keep(entry)) continue;
     const t = Date.parse(entry.timestamp);
     if (!Number.isNaN(t)) return t;
   }
   return null;
+}
+
+/**
+ * Last user-input time of a session file, reading only what is needed. With a
+ * previous scan of the same file that has since grown, only the bytes from its
+ * `scannedTo` (always a line boundary) are read; otherwise the tail is widened
+ * from `tailStart` until a user entry is found, the whole file is read, or
+ * `tailMax` is reached. A trailing line without its newline may still be being
+ * written, so `scannedTo` stops before it and the next scan rereads it.
+ *
+ * @param {{size: number, scannedTo: number|null, at: number|null}|undefined} prev
+ *   — result of the previous scan (plus the size it saw), if any
+ * @param {number} size — current file size in bytes
+ * @param {(position: number, length: number) => Buffer} read — file bytes
+ * @param {{tailStart?: number, tailMax?: number}} [opts]
+ * @returns {{at: number|null, scannedTo: number|null}} `at` falls back to
+ *   `prev.at` when no user entry was read; `scannedTo` is null when the bytes
+ *   read hold no line boundary (the next scan is then a full one)
+ */
+export function scanSessionActivity(prev, size, read, { tailStart = 64 * 1024, tailMax = 16 * 1024 * 1024 } = {}) {
+  if (prev?.scannedTo != null && size > prev.size) {
+    const buf = read(prev.scannedTo, size - prev.scannedTo);
+    const end = buf.lastIndexOf(10) + 1;
+    const at = lastUserMessageTimestamp(buf.subarray(0, end).toString("utf-8"), true);
+    return { at: at ?? prev.at, scannedTo: prev.scannedTo + end };
+  }
+  let at = null;
+  let buf;
+  let n;
+  // A conversation entry can be huge (tool output), so widen the tail until
+  // a user entry is found or the whole file has been read.
+  for (let len = tailStart; ; len *= 4) {
+    n = Math.min(len, size);
+    buf = read(size - n, n);
+    at = lastUserMessageTimestamp(buf.toString("utf-8"), n === size);
+    if (at != null || n === size || len >= tailMax) break;
+  }
+  const nl = buf.lastIndexOf(10);
+  const scannedTo = nl >= 0 ? size - n + nl + 1 : n === size ? 0 : null;
+  return { at: at ?? prev?.at ?? null, scannedTo };
 }
 
 /**

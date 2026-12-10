@@ -6,12 +6,15 @@ import {
   decideStreamReconcile,
   displayLayout,
   EMPTY_STATE,
+  mergePinned,
   moveToGroup,
   normalizeState,
+  pinSession,
   pruneState,
   removeGroup,
   renameGroup,
   setGroupCollapsed,
+  unpinSession,
 } from "../public/hub-state-logic.js";
 
 const sess = (id) => ({ type: "session", id });
@@ -19,6 +22,7 @@ const grp = (id, members, extra = {}) => ({ type: "group", id, name: "group", co
 
 describe("normalizeState", () => {
   test("non-object → empty state", () => {
+    assert.deepEqual(EMPTY_STATE, { items: [], pinned: [] });
     assert.deepEqual(normalizeState(null), EMPTY_STATE);
     assert.deepEqual(normalizeState("nope"), EMPTY_STATE);
   });
@@ -49,6 +53,65 @@ describe("normalizeState", () => {
     assert.deepEqual(normalizeState({}), EMPTY_STATE);
     assert.deepEqual(normalizeState({ items: "bad" }), EMPTY_STATE);
   });
+
+  const pinnedCases = [
+    { name: "missing pinned → []", in: { items: [] }, out: [] },
+    { name: "non-array pinned → []", in: { items: [], pinned: "A" }, out: [] },
+    { name: "keeps pin order", in: { items: [], pinned: ["B", "A"] }, out: ["B", "A"] },
+    { name: "drops non-strings and duplicates", in: { items: [], pinned: ["A", 5, null, "B", "A"] }, out: ["A", "B"] },
+    // not pruned against items: a pinned id need not be placed anywhere yet
+    { name: "keeps ids not in items", in: { items: [sess("X")], pinned: ["Y"] }, out: ["Y"] },
+  ];
+  for (const c of pinnedCases) {
+    test(`pinned: ${c.name}`, () => assert.deepEqual(normalizeState(c.in).pinned, c.out));
+  }
+});
+
+describe("mergePinned", () => {
+  const cases = [
+    { name: "missing pinned keeps the stored pins", raw: { items: [] }, out: { items: [], pinned: ["A"] } },
+    { name: "[] clears", raw: { items: [], pinned: [] }, out: { items: [], pinned: [] } },
+    { name: "an array overwrites", raw: { items: [], pinned: ["B"] }, out: { items: [], pinned: ["B"] } },
+    { name: "non-object passes through", raw: null, out: null },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.deepEqual(mergePinned(c.raw, ["A"]), c.out));
+  }
+});
+
+describe("pinSession / unpinSession", () => {
+  test("pin appends in pin order and is idempotent", () => {
+    let s = normalizeState({ items: [sess("A"), sess("B")] });
+    s = pinSession(pinSession(pinSession(s, "B"), "A"), "B");
+    assert.deepEqual(s.pinned, ["B", "A"]);
+    assert.deepEqual(s.items, [sess("A"), sess("B")]);
+  });
+  test("unpin removes only that id and leaves membership alone", () => {
+    const s = normalizeState({ items: [grp("g1", ["A", "B"])], pinned: ["A", "B"] });
+    const r = unpinSession(s, "A");
+    assert.deepEqual(r.pinned, ["B"]);
+    assert.deepEqual(r.items, s.items);
+  });
+  test("both tolerate a state with no pinned field", () => {
+    assert.deepEqual(pinSession({ items: [] }, "A"), { items: [], pinned: ["A"] });
+    assert.deepEqual(unpinSession({ items: [] }, "A"), { items: [], pinned: [] });
+  });
+});
+
+describe("every mutator preserves pinned", () => {
+  const base = normalizeState({ items: [sess("A"), grp("g1", ["m1"])], pinned: ["A", "m1"] });
+  const cases = [
+    { name: "addGroup", fn: (s) => addGroup(s, { id: "g2", name: "x" }) },
+    { name: "renameGroup", fn: (s) => renameGroup(s, "g1", "y") },
+    { name: "setGroupCollapsed", fn: (s) => setGroupCollapsed(s, "g1", true) },
+    { name: "removeGroup", fn: (s) => removeGroup(s, "g1") },
+    { name: "moveToGroup", fn: (s) => moveToGroup(s, "A", "g1") },
+    // pins are not pruned against live ids (they survive a reload gap)
+    { name: "pruneState", fn: (s) => pruneState(s, []) },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.deepEqual(c.fn(base).pinned, ["A", "m1"]));
+  }
 });
 
 describe("pruneState", () => {
@@ -59,6 +122,44 @@ describe("pruneState", () => {
       { type: "session", id: "A" },
       { type: "group", id: "g1", name: "group", collapsed: false, members: ["m2"] },
     ]);
+  });
+});
+
+describe("displayLayout with pinned", () => {
+  const t = (o) => new Map(Object.entries(o));
+  const cases = [
+    // A is new (not in items): it would be added by the appended step, then lifted out
+    { name: "pinned appended session is left out", state: { items: [], pinned: ["A"] }, live: ["A"], out: [] },
+    {
+      name: "pinned top-level session is left out, others stay",
+      state: { items: [sess("A"), sess("B")], pinned: ["A"] },
+      live: ["A", "B"],
+      out: [sess("B")],
+    },
+    {
+      name: "pinned member is left out of the group",
+      state: { items: [grp("g1", ["A", "B"])], pinned: ["B"] },
+      live: ["A", "B"],
+      out: [grp("g1", ["A"])],
+    },
+    {
+      name: "a group whose members are all pinned shows empty and sorts first",
+      state: { items: [sess("C"), grp("g1", ["A"])], pinned: ["A"] },
+      live: ["A", "C"],
+      at: { A: 9, C: 5 },
+      out: [grp("g1", []), sess("C")],
+    },
+    { name: "state without pinned field", state: { items: [sess("A")] }, live: ["A"], out: [sess("A")] },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.deepEqual(displayLayout(c.state, c.live, c.at && t(c.at)), c.out));
+  }
+
+  test("group membership is kept in state while pinned", () => {
+    const s = pinSession(normalizeState({ items: [grp("g1", ["A", "B"])] }), "B");
+    displayLayout(s, ["A", "B"]);
+    assert.deepEqual(s.items, [grp("g1", ["A", "B"])]);
+    assert.deepEqual(displayLayout(unpinSession(s, "B"), ["A", "B"]), [grp("g1", ["A", "B"])]);
   });
 });
 

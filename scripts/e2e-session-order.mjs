@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * E2E for activity-ordered sidebar + drag-to-group. No real pi needed: fake
- * discovery files (live pid = a throwaway `sleep`) pointing at JSONL files with
- * controlled mtimes, an isolated hub on :8799, headless Chrome over raw CDP.
+ * E2E for activity-ordered sidebar + drag-to-group. Activity is the time of the
+ * last USER entry; agent output and file mtime do not count. No real pi needed:
+ * fake discovery files (live pid = a throwaway `sleep`) pointing at JSONL files
+ * we control, an isolated hub on :8799, headless Chrome over raw CDP.
  * Never touches the user's sessions. Prints a machine-checkable verdict.
  *
  * Usage: node scripts/e2e-session-order.mjs
@@ -17,10 +18,15 @@ const CDP_PORT = 9225;
 const HUB_PORT = 8799;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const procs = [];
-const msgLine = (sec) => JSON.stringify({ type: "message", timestamp: new Date(sec * 1000).toISOString(), message: { role: "assistant" } });
+const msgLine = (sec, role = "user") => JSON.stringify({ type: "message", timestamp: new Date(sec * 1000).toISOString(), message: { role } });
 let iso;
-const cleanup = () => { for (const p of procs) { try { p.kill("SIGKILL"); } catch {} } try { if (iso) rmSync(iso, { recursive: true, force: true }); } catch {} };
-process.on("SIGINT", () => { cleanup(); process.exit(1); });
+// Wait for each killed process to exit before removing $iso: Chrome keeps writing its profile until then.
+const cleanup = async () => {
+  await Promise.all(procs.map((p) => new Promise((res) => { if (p.exitCode !== null || p.signalCode !== null) return res(); p.once("exit", res); try { p.kill("SIGKILL"); } catch { res(); } })));
+  await sleep(300);
+  try { if (iso) rmSync(iso, { recursive: true, force: true }); } catch {}
+};
+process.on("SIGINT", () => { cleanup().then(() => process.exit(1)); });
 
 async function cdpConnect(wsUrl) {
   const ws = new WebSocket(wsUrl);
@@ -48,7 +54,14 @@ async function main() {
     writeFileSync(f, `${msgLine(now - age)}\n{"type":"session_info","timestamp":"${new Date().toISOString()}","name":"x"}\n`);
     writeFileSync(join(iso, `${name}.json`), JSON.stringify({ port, sessionId: name, sessionName: `sess-${name}`, cwd: "/tmp", pid: sleeper.pid, piPid: sleeper.pid, startedAt: 1, sessionFile: f }));
   }
-  // expected newest-first: C(100s) B(200s) A(300s) D(400s) E(3d) F(10d)
+  {
+    // G: only agent output (dated now), no user entry: ordered by startedAt (5 days ago).
+    const sleeper = spawn("sleep", ["600"], { stdio: "ignore" }); procs.push(sleeper);
+    const f = join(iso, "G.jsonl"); files.G = f;
+    writeFileSync(f, `${msgLine(now, "assistant")}\n`);
+    writeFileSync(join(iso, "G.json"), JSON.stringify({ port: 7007, sessionId: "G", sessionName: "sess-G", cwd: "/tmp", pid: sleeper.pid, piPid: sleeper.pid, startedAt: (now - 5 * 86400) * 1000, sessionFile: f }));
+  }
+  // expected newest-first: C(100s) B(200s) A(300s) D(400s) E(3d) G(startedAt 5d) F(10d)
   procs.push(spawn("node", ["packages/hub/src/server.js"], { env: { ...process.env, PI_HUB_PORT: String(HUB_PORT), PI_BRIDGE_DIR: iso }, stdio: "ignore" }));
   await sleep(1500);
   procs.push(spawn(CHROME, [`--remote-debugging-port=${CDP_PORT}`, "--headless=new", "--no-first-run", `--user-data-dir=${join(iso, "chrome")}`, `http://localhost:${HUB_PORT}/`], { stdio: "ignore" }));
@@ -99,25 +112,31 @@ async function main() {
     return out;
   `);
 
-  // 7) a new conversation entry in D moves it up after the next poll
-  appendFileSync(files.D, `${msgLine(Date.now() / 1000)}\n`); // new conversation entry
+  const topNow = () => page(cdp, `const l=document.getElementById("sessions-list")||document.querySelector("[id*=sessions]"); const ids=(r)=>[...r.querySelectorAll(":scope > .session-item")].map(e=>e.dataset.sid); return [...l.children].filter(c=>!c.classList.contains("sidebar-divider")).map(c=>c.classList.contains("group")?"g:"+c.dataset.gid+"["+ids(c.querySelector(".group-body")).join("")+"]":c.dataset.sid).join(",");`);
+  // 7) agent output in D (assistant entry) does not move it
+  appendFileSync(files.D, `${msgLine(Date.now() / 1000, "assistant")}\n`);
   await sleep(3500); // page polls every 3s
-  result.tops.afterTouchD = await page(cdp, `const l=document.getElementById("sessions-list")||document.querySelector("[id*=sessions]"); const ids=(r)=>[...r.querySelectorAll(":scope > .session-item")].map(e=>e.dataset.sid); return [...l.children].filter(c=>!c.classList.contains("sidebar-divider")).map(c=>c.classList.contains("group")?"g:"+c.dataset.gid+"["+ids(c.querySelector(".group-body")).join("")+"]":c.dataset.sid).join(",");`);
+  result.tops.afterAgentD = await topNow();
+  // 8) a new user entry in D moves it up after the next poll
+  appendFileSync(files.D, `${msgLine(Date.now() / 1000)}\n`);
+  await sleep(3500);
+  result.tops.afterTouchD = await topNow();
 
   const t = result.tops;
   const checks = {
-    "initial: mtime order, not port": t.initial === "C,B,A,D,E,F",
-    "group = newest member, members desc": t.grouped === "C,B,g:g1[AD],E,F",
-    "drag C into group": t.afterDragIn === "g:g1[CAD],B,E,F" && JSON.stringify(result.persistedIn).includes('"members":["A","D","C"]'),
-    "drag C out of group": t.afterDragOut === "C,B,g:g1[AD],E,F" && JSON.stringify(result.persistedOut.items.find((i) => i.id === "g1").members) === '["A","D"]',
+    "initial: user-entry order, not port/mtime/agent output": t.initial === "C,B,A,D,E,G,F",
+    "group = newest member, members desc": t.grouped === "C,B,g:g1[AD],E,G,F",
+    "drag C into group": t.afterDragIn === "g:g1[CAD],B,E,G,F" && JSON.stringify(result.persistedIn).includes('"members":["A","D","C"]'),
+    "drag C out of group": t.afterDragOut === "C,B,g:g1[AD],E,G,F" && JSON.stringify(result.persistedOut.items.find((i) => i.id === "g1").members) === '["A","D"]',
     "age dividers: 2 days / 7 days / older": JSON.stringify(result.dividers) === '["Last 2 days","Last 7 days","Older"]',
     "no-op drag leaves order": t.afterNoop === t.afterDragOut,
     "empty group first": t.emptyGroup.startsWith("g:gE[]"),
-    "a new message in D moves its group up": t.afterTouchD.includes("g:g1[DA]") && t.afterTouchD.indexOf("g:g1") < t.afterTouchD.indexOf("C"),
+    "agent output in D does not move its group": t.afterAgentD === t.emptyGroup,
+    "a new user message in D moves its group up": t.afterTouchD.includes("g:g1[DA]") && t.afterTouchD.indexOf("g:g1") < t.afterTouchD.indexOf("C"),
   };
   console.log(JSON.stringify({ tops: t, checks }, null, 2));
   const ok = Object.values(checks).every(Boolean);
   console.log(ok ? "VERDICT: PASS" : "VERDICT: FAIL");
   return ok;
 }
-main().then((ok) => { cleanup(); process.exit(ok ? 0 : 1); }).catch((e) => { console.error(e); cleanup(); process.exit(2); });
+main().then(async (ok) => { await cleanup(); process.exit(ok ? 0 : 1); }).catch(async (e) => { console.error(e); await cleanup(); process.exit(2); });
