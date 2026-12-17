@@ -59,6 +59,7 @@ import {
   isTranscriptInterrupted,
   joinReplies,
   neverReachedNotice,
+  SINCE_RE,
   timeoutNotice,
   turnReplies,
   volunteeredReport,
@@ -458,12 +459,12 @@ export async function runWatcher(o) {
           newLabels = found;
         } catch {}
       }
-      // Over the cap: head and tail, and the command that reads the whole reply again from the worker's
-      // history: from the earliest token that ran, the same turns (`reply.js` replays this scope).
-      const cut = full.length > cfg.replyMaxChars && o.replyCmd;
-      const since = cut ? d.ran.reduce((a, t) => (mem.get(t.token).index < mem.get(a.token).index ? t : a)).token : null;
+      // Over the cap: head and tail, and the command that reads the whole reply again from the worker's history
+      // (`reply-cmd.js` replays this scope): from the earliest token that ran, at the index this watcher read it.
+      const first = d.ran.reduce((a, t) => (mem.get(t.token).index < mem.get(a.token).index ? t : a));
+      const cut = full.length > cfg.replyMaxChars && o.replyCmd && SINCE_RE.test(first.token);
       const reply = cut ? clipReply(full, cfg.replyMaxChars, true) : lastReply;
-      const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${since} --turns ${replies.length}` : null;
+      const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${first.token} --index ${mem.get(first.token).index} --turns ${replies.length}` : null;
       if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, watchToken }));
     }
     if (d.missing.length) await send(frontId, (watchToken) => neverReachedNotice({ workerId, tokens: d.missing.map((t) => t.token), watchToken }));

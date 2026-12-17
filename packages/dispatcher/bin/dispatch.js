@@ -10,7 +10,7 @@
  *        --no-watch starts no watcher, as PI_DISPATCHER_WATCH=0 does, and a send whose PI_SESSION_ID is not the front's;
  *        --no-preamble says nothing about watching)
  *   ls [--label A,B]
- *   reply --session ID --since TOKEN [--turns N]   (the full reply an idle notice cut; prints the text, fenced)
+ *   reply --session ID --since TOKEN [--index N] [--turns N]   (the full reply an idle notice cut; prints the text, fenced)
  *   report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
  *   _confirm <token> <handoff-file>     (internal: the detached confirmer)
  *   _watch <workerId>                   (internal: the detached worker watcher, watch/<workerId>.json)
@@ -41,6 +41,7 @@ import { runReport } from "../src/report.js";
 import { filteredReaddir, findDeadByLabel, findSessionFileById } from "../src/scan.js";
 import { bootstrapMessage, DispatchError, markBootstrapped, runInitFront, runLs, runSend, sessionFile } from "../src/send.js";
 import { readFront, StateError, writeFront } from "../src/state.js";
+import { SINCE_RE } from "../src/transcript.js";
 import { runWatcher } from "../src/watch.js";
 import {
   claimWatch,
@@ -69,7 +70,7 @@ const OPTIONS = {
     message: { type: "string" },
   },
   ls: { label: { type: "string" } },
-  reply: { session: { type: "string" }, since: { type: "string" }, turns: { type: "string" } },
+  reply: { session: { type: "string" }, since: { type: "string" }, index: { type: "string" }, turns: { type: "string" } },
   report: { "needs-you": { type: "string" }, label: { type: "string" }, summary: { type: "string" }, "summary-file": { type: "string" } },
 };
 
@@ -77,8 +78,6 @@ class UsageError extends Error {}
 
 // The characters of pi session ids (uuids, and the test ids).
 const SESSION_ID_RE = /^[0-9A-Za-z_-]+$/;
-// The characters of a dispatch token (a uuid).
-const TOKEN_CHARS_RE = /^[0-9A-Za-z-]+$/;
 // A delivery token as randomUUID() makes it (the confirmer's handoff file is named by it).
 const TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -330,9 +329,10 @@ async function dispatch(cmd, rest, deps) {
   if (cmd === "ls") return runLs({ labels: values.label === undefined ? [] : labelsArg(values.label) }, deps);
   if (cmd === "reply") {
     if (!values.session || !SESSION_ID_RE.test(values.session)) throw new UsageError("reply needs --session <session id>");
-    if (!values.since || !TOKEN_CHARS_RE.test(values.since)) throw new UsageError("reply needs --since <dispatch token>");
+    if (!values.since || !SINCE_RE.test(values.since)) throw new UsageError("reply needs --since <dispatch token>");
     if (values.turns !== undefined && !/^[1-9]\d*$/.test(values.turns)) throw new UsageError(`not a positive integer: --turns ${values.turns}`);
-    return runReply({ session: values.session, since: values.since, turns: values.turns === undefined ? Infinity : Number(values.turns) }, { client: deps.client, historyMax: deps.config.watchHistoryMax, newToken: deps.newToken });
+    if (values.index !== undefined && !/^\d+$/.test(values.index)) throw new UsageError(`not a non-negative integer: --index ${values.index}`);
+    return runReply({ session: values.session, since: values.since, index: values.index === undefined ? undefined : Number(values.index), turns: values.turns === undefined ? Infinity : Number(values.turns) }, { client: deps.client, historyMax: deps.config.watchHistoryMax, newToken: deps.newToken });
   }
   if (cmd === "send") {
     if ((values.message === undefined) === (values["message-file"] === undefined)) throw new UsageError("send needs exactly one of --message or --message-file");

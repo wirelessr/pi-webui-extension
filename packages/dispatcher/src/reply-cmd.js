@@ -4,23 +4,41 @@
  * notice's earliest send token is found in the worker's hub history (the active
  * branch, as the watcher reads it), the entries after it are read to the end,
  * and `turnReplies` gives the replies, of which the first `turns` are the
- * notice's. The text is worker output: it comes back inside the same
+ * notice's. `index` (the watcher's own index of that entry) is tried first. The text is worker output: it comes back inside the same
  * untrusted-data fence as a notice, with a fresh token.
  */
 
-import { escapeFence, fenceClose, fenceOpen, joinReplies, turnReplies } from "./transcript.js";
+import { carriesToken, escapeFence, fenceClose, fenceOpen, joinReplies, turnReplies } from "./transcript.js";
 import { readFrom, scanBack } from "./watch.js";
 
 /**
- * @param {object} opts — {session: string, since: string, turns?: number}
+ * The entries from the `user` entry carrying `since` to the end of the history.
+ * `hint` is the index the watcher read the scope from (a token can occur twice, or
+ * lie further back than the scan bound): used when that entry still carries the
+ * token, else the token is searched from the tail as the watcher does.
+ * @returns {Promise<{start: number, entries: object[], index: number}|null>} null = the token is not there
+ */
+async function locate({ client, historyMax }, session, since, hint) {
+  const tries = hint === undefined ? [] : [hint];
+  for (let i = 0; i <= tries.length; i++) {
+    const index = i < tries.length ? tries[i] : await scanBack(client, session, since, historyMax);
+    if (index === null) return null;
+    const read = await readFrom(client, session, index, historyMax);
+    // Re-checked after the read, as the watcher does: a branch change in between moves the entry.
+    if (carriesToken(read.entries[index - read.start], since)) return { ...read, index };
+  }
+  return null;
+}
+
+/**
+ * @param {object} opts — {session: string, since: string, index?: number, turns?: number}
  * @param {object} deps — client, historyMax, newToken()
  * @returns {Promise<{exitCode: number, out: object}>} out.raw is the text to print as is
  */
-export async function runReply({ session, since, turns }, deps) {
-  const index = await scanBack(deps.client, session, since, deps.historyMax);
-  if (index === null) return { exitCode: 1, out: { error: "token_not_found", sessionId: session, since } };
-  const { start, entries } = await readFrom(deps.client, session, index, deps.historyMax);
-  const replies = turnReplies(entries.slice(index - start + 1)).slice(0, turns);
+export async function runReply({ session, since, index: hint, turns }, deps) {
+  const found = await locate(deps, session, since, hint);
+  if (!found) return { exitCode: 1, out: { error: "token_not_found", sessionId: session, since } };
+  const replies = turnReplies(found.entries.slice(found.index - found.start + 1)).slice(0, turns);
   if (!replies.length) return { exitCode: 1, out: { error: "no_reply", sessionId: session, since } };
   const token = deps.newToken();
   return { exitCode: 0, out: { raw: [fenceOpen(token), escapeFence(joinReplies(replies)), fenceClose(token)].join("\n") } };

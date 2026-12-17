@@ -26,6 +26,9 @@ export const SHORT_REPLY_CHARS = 40;
 const REPORT_CMD_RE = /dispatch\.js['"]?\s+report\b/;
 const PR_URL_RE = /https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/g;
 
+/** The characters of a dispatch token (a uuid): all `reply --since` may carry. */
+export const SINCE_RE = /^[0-9A-Za-z-]+$/;
+
 /** Whether a history entry is the `user` entry carrying `token`. */
 export const carriesToken = (entry, token) => entry?.role === "user" && typeof entry.text === "string" && entry.text.includes(token);
 
