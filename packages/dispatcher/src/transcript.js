@@ -69,11 +69,19 @@ export function turnReplies(entries) {
   return out;
 }
 
-/** The replies joined newest last, cut to the last `max` characters with the cut marked. */
-export function replyText(replies, max) {
-  const text = replies.join("\n\n");
+/** The replies joined newest last. */
+export const joinReplies = (replies) => replies.join("\n\n");
+
+/**
+ * `text` cut to `max` characters with the cut marked. Default: the last `max`
+ * characters. `keepHead`: the first third and the last two thirds, with the
+ * omitted count in between (the idle notice, which also names the command that prints the whole reply).
+ */
+export function clipReply(text, max, keepHead = false) {
   if (text.length <= max) return text;
-  return `[... earlier text truncated, last ${max} characters follow]\n${text.slice(-max)}`;
+  if (!keepHead) return `[... earlier text truncated, last ${max} characters follow]\n${text.slice(-max)}`;
+  const head = Math.floor(max / 3);
+  return `${text.slice(0, head)}\n[... ${text.length - max} characters omitted ...]\n${text.slice(text.length - (max - head))}`;
 }
 
 /**
@@ -186,8 +194,9 @@ function fence(name, text, token) {
 const tokenLine = (watchToken) => `[watch-token ${watchToken}]`;
 
 /** `[dispatcher idle]`: the worker finished its turn (item 5). */
-export function idleNotice({ workerId, name, interrupted, reply, newLabels = [], watchToken }) {
+export function idleNotice({ workerId, name, interrupted, reply, replyCmd = null, newLabels = [], watchToken }) {
   const lines = [`[dispatcher idle] ${who(workerId, name)} finished its turn${interrupted ? ", interrupted" : ""}.`, fence(name, reply, watchToken)];
+  if (replyCmd) lines.push(`full reply: ${replyCmd}`);
   if (newLabels.length) lines.push(`new labels: ${newLabels.join(", ")}`);
   lines.push(tokenLine(watchToken));
   return lines.join("\n");

@@ -84,7 +84,7 @@ jobs:
         run: |
           node --test test/*.test.js
           node --experimental-test-coverage --test test/*.test.js 2>&1 | tee /tmp/cov-dispatcher.txt
-          for mod in labels liveness lock deliver scan state send report transcript watch watch-file supervisor; do
+          for mod in labels liveness lock deliver scan state send report reply-cmd transcript watch watch-file supervisor; do
             line=$(grep " $mod.js " /tmp/cov-dispatcher.txt || true)
             if [ -z "$line" ]; then echo "ERROR: $mod.js not found in coverage"; exit 1; fi
             pct=$(echo "$line" | awk -F'|' '{print $2}' | awk '{print $1}' | tr -d '.')

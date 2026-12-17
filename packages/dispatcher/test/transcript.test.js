@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   carriesToken,
+  clipReply,
   endedNotice,
   escapeFence,
   fenceClose,
@@ -9,9 +10,9 @@ import {
   harvestPrLabels,
   idleNotice,
   isReportFrom,
+  joinReplies,
   lastJsonObject,
   neverReachedNotice,
-  replyText,
   safeName,
   timeoutNotice,
   turnReplies,
@@ -73,12 +74,19 @@ describe("reply scope", () => {
     assert.deepEqual(turnReplies(entries), [`${summary}\n\nDone.`, "Short only.", "a final text that is forty or more characters long"]);
   });
 
-  test("replyText: newest last; over the cap keeps the tail and marks the cut", () => {
-    assert.equal(replyText(["a", "b"], 100), "a\n\nb");
-    const t = replyText(["x".repeat(50), "END"], 10);
+  test("joinReplies: newest last; clipReply over the cap keeps the tail and marks the cut", () => {
+    assert.equal(joinReplies(["a", "b"]), "a\n\nb");
+    assert.equal(clipReply("a\n\nb", 100), "a\n\nb");
+    const t = clipReply(joinReplies(["x".repeat(50), "END"]), 10);
     assert.ok(t.startsWith("[... earlier text truncated, last 10 characters follow]\n"));
     assert.ok(t.endsWith("xxxxx\n\nEND"));
     assert.equal(t.split("\n").slice(1).join("\n").length, 10);
+  });
+
+  test("clipReply with keepHead: first third and last two thirds, the omitted count between; a fitting text is untouched", () => {
+    const text = `${"H".repeat(10)}${"m".repeat(80)}${"T".repeat(10)}`;
+    assert.equal(clipReply(text, 30, true), `${"H".repeat(10)}\n[... 70 characters omitted ...]\n${"m".repeat(10)}${"T".repeat(10)}`);
+    assert.equal(clipReply("short", 30, true), "short");
   });
 });
 
@@ -169,6 +177,8 @@ describe("notices", () => {
     ]);
     assert.equal(idleNotice({ workerId: "w", name: null, reply: "r", watchToken: "T" }).split("\n")[0], "[dispatcher idle] worker w finished its turn.");
     assert.match(endedNotice({ workerId: "w", name: "n", reply: "last", watchToken: "T2" }), /^\[dispatcher ended\] worker w ended without finishing\.\n<<<WORKER REPLY T2 [^\n]*\nname: n\nlast\nEND WORKER REPLY T2>>>\n\[watch-token T2\]$/);
+    // The command to read the whole reply is a line of its own after the fence, never inside it.
+    assert.deepEqual(idleNotice({ workerId: "w", name: "n", reply: "r", replyCmd: "node d reply --session w --since S --turns 2", watchToken: "T5" }).split("\n").slice(-3), [fenceClose("T5"), "full reply: node d reply --session w --since S --turns 2", "[watch-token T5]"]);
     assert.equal(timeoutNotice({ workerId: "w", name: "ENG-2 y", hours: 6, watchToken: "T3" }), "[dispatcher watch-timeout] worker w (labels: ENG-2) still busy after 6 h; no longer watched.\n[watch-token T3]");
     assert.match(neverReachedNotice({ workerId: "w", tokens: ["a", "b"], watchToken: "T4" }), /^\[dispatcher watch\] message a, b never reached worker w\. .*\n\[watch-token T4\]$/);
   });

@@ -10,6 +10,7 @@
  *        --no-watch starts no watcher, as PI_DISPATCHER_WATCH=0 does, and a send whose PI_SESSION_ID is not the front's;
  *        --no-preamble says nothing about watching)
  *   ls [--label A,B]
+ *   reply --session ID --since TOKEN [--turns N]   (the full reply an idle notice cut; prints the text, fenced)
  *   report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
  *   _confirm <token> <handoff-file>     (internal: the detached confirmer)
  *   _watch <workerId>                   (internal: the detached worker watcher, watch/<workerId>.json)
@@ -35,6 +36,7 @@ import { extractLabels, parseLabelList } from "../src/labels.js";
 import { claimStaleDiscovery, GAP_MS, isDead } from "../src/liveness.js";
 import { LockError, withLock } from "../src/lock.js";
 import { createProbes, pidAlive, procArgs, procStart } from "../src/probes.js";
+import { runReply } from "../src/reply-cmd.js";
 import { runReport } from "../src/report.js";
 import { filteredReaddir, findDeadByLabel, findSessionFileById } from "../src/scan.js";
 import { bootstrapMessage, DispatchError, markBootstrapped, runInitFront, runLs, runSend, sessionFile } from "../src/send.js";
@@ -67,6 +69,7 @@ const OPTIONS = {
     message: { type: "string" },
   },
   ls: { label: { type: "string" } },
+  reply: { session: { type: "string" }, since: { type: "string" }, turns: { type: "string" } },
   report: { "needs-you": { type: "string" }, label: { type: "string" }, summary: { type: "string" }, "summary-file": { type: "string" } },
 };
 
@@ -74,6 +77,8 @@ class UsageError extends Error {}
 
 // The characters of pi session ids (uuids, and the test ids).
 const SESSION_ID_RE = /^[0-9A-Za-z_-]+$/;
+// The characters of a dispatch token (a uuid).
+const TOKEN_CHARS_RE = /^[0-9A-Za-z-]+$/;
 // A delivery token as randomUUID() makes it (the confirmer's handoff file is named by it).
 const TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -118,6 +123,7 @@ export function buildDeps(env, io = {}) {
     reposRoot: config.reposRoot,
     workCwd: config.workCwd,
     reportCmd: `${prefix}node ${shQuote(DISPATCH_BIN)} report`,
+    replyCmd: `${prefix}node ${shQuote(DISPATCH_BIN)} reply`,
     bootstrapText: bootstrapMessage({ skillPath: SKILL_PATH, dispatchBin: shQuote(DISPATCH_BIN), envPrefix: prefix }),
     readFront: () => readFront(config.dispatcherHome),
     writeFront: (front) => writeFront(config.dispatcherHome, front),
@@ -266,6 +272,7 @@ export async function runWatch(workerId, deps) {
     procArgs: deps.procArgs,
     isDead: async (id) => (await deps.isDead(id, sessionFile(deps, id))).dead,
     newToken: deps.newToken,
+    replyCmd: deps.replyCmd,
     cfg: {
       pollMs: c.watchPollMs,
       settleMs: c.watchSettleMs,
@@ -312,7 +319,7 @@ async function dispatch(cmd, rest, deps) {
     return runWatch(rest[0], deps);
   }
   const options = OPTIONS[cmd];
-  if (!options) throw new UsageError(`unknown command ${cmd ?? "(none)"}; use init-front, send, ls or report`);
+  if (!options) throw new UsageError(`unknown command ${cmd ?? "(none)"}; use init-front, send, ls, reply or report`);
   let values;
   try {
     ({ values } = parseArgs({ args: rest, options, allowPositionals: false, strict: true }));
@@ -321,6 +328,12 @@ async function dispatch(cmd, rest, deps) {
   }
   if (cmd === "init-front") return runInitFront({ cwd: values.cwd, bootstrap: !values["no-bootstrap"], keptBootstrap: !values["no-kept-bootstrap"] }, deps);
   if (cmd === "ls") return runLs({ labels: values.label === undefined ? [] : labelsArg(values.label) }, deps);
+  if (cmd === "reply") {
+    if (!values.session || !SESSION_ID_RE.test(values.session)) throw new UsageError("reply needs --session <session id>");
+    if (!values.since || !TOKEN_CHARS_RE.test(values.since)) throw new UsageError("reply needs --since <dispatch token>");
+    if (values.turns !== undefined && !/^[1-9]\d*$/.test(values.turns)) throw new UsageError(`not a positive integer: --turns ${values.turns}`);
+    return runReply({ session: values.session, since: values.since, turns: values.turns === undefined ? Infinity : Number(values.turns) }, { client: deps.client, historyMax: deps.config.watchHistoryMax, newToken: deps.newToken });
+  }
   if (cmd === "send") {
     if ((values.message === undefined) === (values["message-file"] === undefined)) throw new UsageError("send needs exactly one of --message or --message-file");
     // The id becomes part of discovery and session file paths.
@@ -356,7 +369,10 @@ export async function main(argv, io = {}) {
   try {
     const deps = buildDeps(env, io);
     const { exitCode, out } = await dispatch(cmd, rest, deps);
-    if (cmd !== "_confirm" && cmd !== "_watch") print(out);
+    if (cmd !== "_confirm" && cmd !== "_watch") {
+      if (typeof out.raw === "string") write(`${out.raw}\n`);
+      else print(out);
+    }
     return exitCode;
   } catch (err) {
     if (err instanceof UsageError || (err instanceof DispatchError && err.code === "usage")) {
