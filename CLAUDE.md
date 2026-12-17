@@ -15,6 +15,16 @@ How a feature works: read the code and tests; this file only keeps what they don
   serves one SPA (`public/hub-app.js`), aggregates the session list + `/api/events`.
 - `packages/telegram` (`pi-webui-telegram`): long-polling Telegram bot, a pure client of the
   hub's HTTP API (never the bridges). Logic in `telegram-helpers.js` (gated); `server.js` is IO.
+- `packages/dispatcher` (`pi-webui-dispatcher`): single-window front session on 8729 that
+  routes work to other sessions by label through the hub's HTTP API; the CLI also reads `ps`,
+  scans pi's session files and claims stale discovery files in `PI_BRIDGE_DIR`. `server.js`
+  proxies the front's bridge UI and (`startDaemon`, run by `bin/serve.js`) starts the front
+  supervisor, which keeps the front alive by running `dispatch.js init-front` as a child
+  (`PI_DISPATCHER_SUPERVISE=0` turns it off). `bin/dispatch.js` is the CLI (plus its detached
+  `_confirm` confirmer and `_watch` worker watcher, state under `PI_DISPATCHER_HOME/watch/`),
+  `skill/SKILL.md` the front's role (never installed under `~/.pi/agent/skills`: the front
+  reads it from the repo path its bootstrap message gives). Logic in gated modules
+  (`labels liveness lock deliver scan state send report transcript watch watch-file supervisor`).
 
 ## Hard constraint
 

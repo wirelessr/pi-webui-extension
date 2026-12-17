@@ -23,6 +23,7 @@ const files = [
   "packages/extension/package.json",
   "packages/hub/package.json",
   "packages/telegram/package.json",
+  "packages/dispatcher/package.json",
 ];
 
 for (const f of files) {

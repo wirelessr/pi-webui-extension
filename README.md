@@ -36,6 +36,7 @@ hub in front of it for a single-pane, cross-session experience.
 | `packages/extension` | In-process pi bridge: one HTTP + SSE server per session |
 | `packages/hub` | Reverse proxy and aggregator, single-page UI, spawn, cron |
 | `packages/telegram` | Telegram bot, a client of the hub's HTTP API |
+| `packages/dispatcher` | Single-window front session (port 8729) that routes work to other sessions by label |
 
 ## Stability
 

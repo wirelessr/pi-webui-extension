@@ -1,0 +1,15 @@
+{
+  "name": "pi-webui-dispatcher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Single-window front session on port 8729 that dispatches work to other pi sessions through the hub",
+  "dependencies": {
+    "@wirelessr/pi-webui-components": "^1.0.0"
+  },
+  "scripts": {
+    "start": "node bin/serve.js",
+    "test": "node --test test/*.test.js",
+    "lint": "biome check src/ bin/ test/"
+  }
+}
