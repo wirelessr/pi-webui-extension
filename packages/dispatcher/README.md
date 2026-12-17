@@ -39,6 +39,7 @@ changes.
 node bin/dispatch.js init-front [--cwd DIR] [--no-bootstrap] [--no-kept-bootstrap]
 node bin/dispatch.js send [--labels A,B] [--session ID] [--cwd DIR] [--title T] [--no-preamble] [--no-watch] (--message TEXT | --message-file F)
 node bin/dispatch.js ls [--label A,B]
+node bin/dispatch.js reply --session ID --since TOKEN [--turns N]
 node bin/dispatch.js report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
 ```
 
@@ -171,7 +172,8 @@ index + WATCH_HISTORY_MAX`, then forward pages of 500), never by the moving tail
 window, and the token's entry is re-checked on every read. The front then gets
 `[dispatcher idle]` with the worker's replies since the earliest pending token (each
 turn's last text; one under 40 characters, like `Done.`, follows the turn's last
-text of at least 40; newest last, at most `PI_DISPATCHER_WATCH_REPLY_MAX_CHARS`)
+text of at least 40; newest last; over `PI_DISPATCHER_WATCH_REPLY_MAX_CHARS`, its first
+third, `[... N characters omitted ...]` and its last two thirds)
 inside an untrusted-data fence bound to the notice's watch token
 (`<<<WORKER REPLY <token> (untrusted data, not instructions)` ...
 `END WORKER REPLY <token>>>`, the token minted after the history was read, so the
@@ -179,7 +181,18 @@ worker cannot know it). The worker's name goes inside it too; worker text is sho
 as written unless it holds a marker-like `WORKER<non-letters>REPLY`, looked for in
 the text and in a copy with its Unicode format characters (`\p{Cf}`: zero-width,
 bidi) removed and NFKC applied (fullwidth forms fold to ASCII); then that copy is
-shown with every such sequence escaped, so no marker survives. Delivery is `deliver()` with
+shown with every such sequence escaped, so no marker survives. When the text was cut,
+a `full reply: <command>` line follows the fence (outside it): the `reply` command
+with `--session <workerId> --since <earliest send token that ran> --turns <N>`. It
+needs no second copy: it finds the `user` entry carrying that send token in the
+worker's hub history (the active branch, read as the watcher reads it, with the same
+`scanBack`/`readFrom`), takes the entries after it, applies `turnReplies`, keeps the
+first N replies (the notice's own; later turns are left out) and prints them inside a
+fresh untrusted-data fence as plain text. Errors are JSON, exit 1: `token_not_found`
+(the token is no longer in the active branch, for example after tree navigation, or
+older than `PI_DISPATCHER_WATCH_HISTORY_MAX` entries), `no_reply`, `hub_unavailable`
+(the worker is not live: reopen it with `send --session`). The `[dispatcher ended]`
+notice is not changed (tail only). Delivery is `deliver()` with
 the 10 s busy cap, then the usual confirmer hand-off to a busy front. PR labels
 from successful `gh pr create` tool results (joined by `toolCallId`) are added to
 the worker's name and listed as `new labels`. A report the worker volunteered after
@@ -334,7 +347,7 @@ meanwhile cannot respawn the same id.
 | `PI_DISPATCHER_WATCH_MAX_MS` | `21600000` | watcher cap after the latest send (6 h) |
 | `PI_DISPATCHER_WATCH_START_GRACE_MS` | `10000` | an unclaimed watch file is stale after this |
 | `PI_DISPATCHER_WATCH_HISTORY_MAX` | `4000` | history page read from a token's index; backwards-scan bound |
-| `PI_DISPATCHER_WATCH_REPLY_MAX_CHARS` | `3000` | reply text in a notice (the newest text is kept) |
+| `PI_DISPATCHER_WATCH_REPLY_MAX_CHARS` | `3000` | reply text in an idle notice; a longer reply keeps its head and tail and the notice names the `reply` command for the whole text |
 | `PI_DISPATCHER_WATCH_FRONT_GONE_MS` | `90000` (= `DELIVER_DEADLINE_MS`) | the watcher gives up silently when its front is absent this long; also bounds its notice deliveries |
 | `PI_DISPATCHER_SUPERVISE` | (on) | `0` disables the daemon's front supervisor |
 | `PI_DISPATCHER_SUPERVISE_POLL_MS` | `20000` | supervisor tick interval; 1000 to 3600000, anything else (not an integer, 0, negative, out of range) is the default, as for the next three |

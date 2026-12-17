@@ -49,6 +49,7 @@ import { DELIVER_DEADLINE_MS } from "./deliver.js";
 import { addLabelsToName, labelsInName } from "./labels.js";
 import {
   carriesToken,
+  clipReply,
   endedNotice,
   harvestPrLabels,
   idleNotice,
@@ -56,8 +57,8 @@ import {
   isAssistantText,
   isReportFrom,
   isTranscriptInterrupted,
+  joinReplies,
   neverReachedNotice,
-  replyText,
   timeoutNotice,
   turnReplies,
   volunteeredReport,
@@ -152,6 +153,7 @@ async function readBusy(client, id) {
  * @param {(id: string) => Promise<boolean>} o.isDead — the liveness rule
  * @param {(frontId: string, text: string, token: string) => Promise<{delivered: any}>} o.notify
  * @param {() => string} o.newToken
+ * @param {string} [o.replyCmd] — the `reply` command (path and env prefix) a truncated idle notice names
  * @param {object} [o.cfg] — pollMs, settleMs, errorSettleMs, historyMax, replyMaxChars, frontGoneMs, livenessCacheMs, endRetryMs
  * @returns {Promise<{reason: string, tokens?: string[], notices?: string[]}>}
  */
@@ -442,7 +444,9 @@ export async function runWatcher(o) {
   async function act(d, frontId, all) {
     let newLabels = [];
     if (d.ran.length) {
-      lastReply = replyText(turnReplies(d.scope), cfg.replyMaxChars);
+      const replies = turnReplies(d.scope);
+      const full = joinReplies(replies);
+      lastReply = clipReply(full, cfg.replyMaxChars);
       const have = labelsInName(name);
       const found = harvestPrLabels(d.scope).filter((l) => !have.has(l));
       // An unknown name (never listed) is not renamed: the labels would replace it.
@@ -454,7 +458,13 @@ export async function runWatcher(o) {
           newLabels = found;
         } catch {}
       }
-      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply: lastReply, newLabels, watchToken }));
+      // Over the cap: head and tail, and the command that reads the whole reply again from the worker's
+      // history: from the earliest token that ran, the same turns (`reply.js` replays this scope).
+      const cut = full.length > cfg.replyMaxChars && o.replyCmd;
+      const since = cut ? d.ran.reduce((a, t) => (mem.get(t.token).index < mem.get(a.token).index ? t : a)).token : null;
+      const reply = cut ? clipReply(full, cfg.replyMaxChars, true) : lastReply;
+      const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${since} --turns ${replies.length}` : null;
+      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, watchToken }));
     }
     if (d.missing.length) await send(frontId, (watchToken) => neverReachedNotice({ workerId, tokens: d.missing.map((t) => t.token), watchToken }));
     return end(d.missing.length ? "never-reached" : d.suppress ? "deduped-report" : "notified", all);
