@@ -225,7 +225,7 @@ describe("notice content and joined sends", () => {
     await watch();
     const [n] = notices();
     const full = `${"x".repeat(100)}\n\nTHE END`;
-    const m = n.match(/^full reply: (.*) reply --session w --since T1 --turns 2$/m);
+    const m = n.match(/^full reply: (.*) reply --session w --since T1 --index 0 --turns 2$/m);
     assert.ok(m, n);
     assert.ok(m[1].startsWith("PI_HUB_URL=") && m[1].includes("dispatch.js"), m[1]);
     assert.ok(n.includes(`${fenceOpen(wt(n))}\nname: \n${"x".repeat(6)}\n[... ${full.length - 20} characters omitted ...]\nxxxxx\n\nTHE END\n${fenceClose(wt(n))}\nfull reply: `), n);
@@ -235,6 +235,23 @@ describe("notice content and joined sends", () => {
     assert.equal(r.code, 0);
     const tk = r.text.match(/^<<<WORKER REPLY (\S+) /)[1];
     assert.equal(r.text, `${fenceOpen(tk)}\n${full}\n${fenceClose(tk)}\n`);
+  });
+
+  test("several tokens: the command names the one with the lowest history index, whatever the file order", async () => {
+    e.env.PI_DISPATCHER_WATCH_REPLY_MAX_CHARS = "20";
+    e.hub.add("w", { history: [user("T1"), say("x".repeat(100)), user("T2"), say("y".repeat(100))] });
+    seed([tok("T2", { index: 2 }), tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /reply --session w --since T1 --index 0 --turns 2\n/);
+  });
+
+  test("a token that is not a plain id is never put into the command: the notice keeps the tail only", async () => {
+    e.env.PI_DISPATCHER_WATCH_REPLY_MAX_CHARS = "20";
+    e.hub.add("w", { history: [user("a b; x"), say("x".repeat(100))] });
+    seed([tok("a b; x", { index: 0 })]);
+    await watch();
+    assert.ok(!notices()[0].includes("full reply:"));
+    assert.match(notices()[0], /earlier text truncated, last 20 characters follow/);
   });
 
   test("a reply that fits the cap has no command line", async () => {
@@ -1434,6 +1451,21 @@ describe("reply", () => {
     assert.ok(!later.out.includes("first") && later.out.includes("WORKER_REPLY X"));
   });
 
+  test("--index: the token twice in the history, and a token further back than the scan bound; a stale or out-of-range index falls back to the scan", async () => {
+    e.hub.add("w", { history: [user("T1"), say("A".repeat(50)), user("T1"), say("B".repeat(50))] });
+    const twice = (await run("--session", "w", "--since", "T1", "--index", "0")).out;
+    assert.ok(twice.includes(`${"A".repeat(50)}\n\n${"B".repeat(50)}`), twice);
+    // Without the index the scan from the tail meets the later occurrence first.
+    assert.ok(!(await run("--session", "w", "--since", "T1")).out.includes("A".repeat(50)));
+    for (const bad of ["1", "99"]) assert.ok((await run("--session", "w", "--since", "T1", "--index", bad)).out.includes("B".repeat(50)), bad);
+
+    const far = [user("F1"), say("far reply"), ...Array.from({ length: 600 }, (_, i) => (i % 2 ? say(`s${i}`) : user(`u${i}`)))];
+    e.hub.add("far", { history: far });
+    e.env.PI_DISPATCHER_WATCH_HISTORY_MAX = "50";
+    assert.equal((await run("--session", "far", "--since", "F1")).out.error, "token_not_found");
+    assert.ok((await run("--session", "far", "--since", "F1", "--index", "0")).out.includes("far reply"));
+  });
+
   test("a token that is not in the worker's history, and a token with no reply after it", async () => {
     e.hub.add("w", { history: [user("T1"), say("a"), user("T2")] });
     assert.deepEqual(await run("--session", "w", "--since", "NOPE"), { code: 1, out: { error: "token_not_found", sessionId: "w", since: "NOPE" } });
@@ -1442,7 +1474,7 @@ describe("reply", () => {
 
   test("a session the hub does not know is hub_unavailable; usage errors exit 2", async () => {
     assert.equal((await run("--session", "ghost", "--since", "T1")).out.error, "hub_unavailable");
-    for (const args of [["--since", "T1"], ["--session", "a/b", "--since", "T1"], ["--session", "w"], ["--session", "w", "--since", "a b"], ["--session", "w", "--since", "T1", "--turns", "0"], ["--session", "w", "--since", "T1", "--turns", "x"]]) {
+    for (const args of [["--since", "T1"], ["--session", "a/b", "--since", "T1"], ["--session", "w"], ["--session", "w", "--since", "a b"], ["--session", "w", "--since", "T1", "--turns", "0"], ["--session", "w", "--since", "T1", "--turns", "x"], ["--session", "w", "--since", "T1", "--index", "-1"]]) {
       const r = await run(...args);
       assert.deepEqual([r.code, r.out.error], [2, "usage"], args.join(" "));
     }

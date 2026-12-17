@@ -183,16 +183,21 @@ the text and in a copy with its Unicode format characters (`\p{Cf}`: zero-width,
 bidi) removed and NFKC applied (fullwidth forms fold to ASCII); then that copy is
 shown with every such sequence escaped, so no marker survives. When the text was cut,
 a `full reply: <command>` line follows the fence (outside it): the `reply` command
-with `--session <workerId> --since <earliest send token that ran> --turns <N>`. It
-needs no second copy: it finds the `user` entry carrying that send token in the
-worker's hub history (the active branch, read as the watcher reads it, with the same
-`scanBack`/`readFrom`), takes the entries after it, applies `turnReplies`, keeps the
-first N replies (the notice's own; later turns are left out) and prints them inside a
-fresh untrusted-data fence as plain text. Errors are JSON, exit 1: `token_not_found`
-(the token is no longer in the active branch, for example after tree navigation, or
-older than `PI_DISPATCHER_WATCH_HISTORY_MAX` entries), `no_reply`, `hub_unavailable`
-(the worker is not live: reopen it with `send --session`). The `[dispatcher ended]`
-notice is not changed (tail only). Delivery is `deliver()` with
+with `--session <workerId> --since <earliest send token that ran> --index <the index
+the watcher read it at> --turns <N>` (a token is only put in it when it is a plain id).
+It needs no second copy: it reads the worker's hub history (the active branch, with the
+watcher's own `readFrom`), starts at the `user` entry carrying that send token (the
+`--index` entry when it still carries it, else found by `scanBack` from the tail, which
+also covers a token that occurs twice or lies beyond `PI_DISPATCHER_WATCH_HISTORY_MAX`
+entries), takes the entries after it, applies `turnReplies`, keeps the first N replies
+(the notice's own; later turns are left out) and prints them inside a fresh
+untrusted-data fence as plain text. Errors are JSON, exit 1: `token_not_found` (the
+token is not in the active branch any more, for example after tree navigation),
+`no_reply`, `hub_unavailable` (the hub is down, or the worker is not live: `send
+--session` reopens it, but it also sends a message). Known limit: after a branch
+change that still contains the token entry, or when the worker went on with more
+work in the same turn (an automatic retry), the first N replies can differ from the
+notice's. The `[dispatcher ended]` notice is not changed (tail only). Delivery is `deliver()` with
 the 10 s busy cap, then the usual confirmer hand-off to a busy front. PR labels
 from successful `gh pr create` tool results (joined by `toolCallId`) are added to
 the worker's name and listed as `new labels`. A report the worker volunteered after
