@@ -39,7 +39,7 @@ changes.
 node bin/dispatch.js init-front [--cwd DIR] [--no-bootstrap] [--no-kept-bootstrap]
 node bin/dispatch.js send [--labels A,B] [--session ID] [--cwd DIR] [--title T] [--no-preamble] [--no-watch] (--message TEXT | --message-file F)
 node bin/dispatch.js ls [--label A,B]
-node bin/dispatch.js reply --session ID --since TOKEN [--turns N]
+node bin/dispatch.js reply --session ID --since TOKEN [--index N] [--turns N]
 node bin/dispatch.js report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
 ```
 
@@ -186,10 +186,10 @@ a `full reply: <command>` line follows the fence (outside it): the `reply` comma
 with `--session <workerId> --since <earliest send token that ran> --index <the index
 the watcher read it at> --turns <N>` (a token is only put in it when it is a plain id).
 It needs no second copy: it reads the worker's hub history (the active branch, with the
-watcher's own `readFrom`), starts at the `user` entry carrying that send token (the
-`--index` entry when it still carries it, else found by `scanBack` from the tail, which
-also covers a token that occurs twice or lies beyond `PI_DISPATCHER_WATCH_HISTORY_MAX`
-entries), takes the entries after it, applies `turnReplies`, keeps the first N replies
+watcher's own `readFrom`), starts at the `user` entry carrying that send token: the
+`--index` entry when it still carries it (this covers a token that occurs twice, or lies
+beyond `PI_DISPATCHER_WATCH_HISTORY_MAX` entries), else the one `scanBack` finds from the
+tail (the latest occurrence, within that bound). It takes the entries after it, applies `turnReplies`, keeps the first N replies
 (the notice's own; later turns are left out) and prints them inside a fresh
 untrusted-data fence as plain text. Errors are JSON, exit 1: `token_not_found` (the
 token is not in the active branch any more, for example after tree navigation),
