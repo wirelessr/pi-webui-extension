@@ -18,7 +18,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildOpenSessionCommand, buildSpawnCommand, findSessionCwd, sessionShellArgv } from "@wirelessr/pi-webui-components/session-spawn.js";
+import { buildOpenSessionCommand, buildSpawnCommand, findSessionCwd, sessionShellArgv, stripSessionEnv } from "@wirelessr/pi-webui-components/session-spawn.js";
 import { createBridgeApp } from "./bridge-app.js";
 import * as helpers from "./helpers.js";
 import { createRetitleTracker, generateRetitle, generateSessionName, placeholderName, resolveAutoNameConfig } from "./name-generator.js";
@@ -257,6 +257,8 @@ export default function (pi: ExtensionAPI) {
 			cwd: cwd || process.cwd(),
 			detached: true,
 			stdio: "ignore",
+			// a session's own per-session env (e.g. the front's SCG_HOME) is not handed to sessions it spawns
+			env: stripSessionEnv(process.env),
 		});
 		child.unref();
 		if (!child.pid) throw new Error("Failed to spawn new session");
@@ -271,6 +273,7 @@ export default function (pi: ExtensionAPI) {
 			cwd: resolvedCwd || process.cwd(),
 			detached: true,
 			stdio: "ignore",
+			env: stripSessionEnv(process.env),
 		});
 		child.unref();
 		if (!child.pid) throw new Error("Failed to open session");

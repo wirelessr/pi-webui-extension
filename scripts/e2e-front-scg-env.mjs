@@ -12,7 +12,7 @@
  * Scenarios:
  *   S1  front's SCG is off: its bash sees SCG_HOME=<disp>/front-scg, no `[self-check]`
  *       and no scg banner reach its history after a turn a guard would nudge.
- *   S2  worker keeps SCG on: its bash sees SCG_HOME unset and a guard `[self-check]`
+ *   S2  worker keeps SCG on: its bash sees the hub env (not the front dir) and a guard `[self-check]`
  *       or scg banner lands in its history.
  *   S3  front reopen by id keeps the env (kill the front's pi, init-front reopens it).
  *   S4  a hub session created without env has SCG_HOME unset (spawn unchanged).
@@ -212,12 +212,13 @@ try {
     await sleep(20000); // let the guard settle and nudge
     const h2b = await history(wid);
     const workerText = h2b.filter((e) => e.role === "assistant" || e.role === "toolResult").map((e) => String(e.text ?? "")).join("\n");
-    const envUnset = workerText.includes("WORKER-SCG=unset") || !workerText.includes(join(ISO, "disp", "front-scg"));
+    // the shadow hub runs with SCG_HOME=$ISO/scg (isolation): the worker inherits that, never the front's dir
+    const envUnset = workerText.includes(`WORKER-SCG=${join(ISO, "scg")}`) && !workerText.includes(join(ISO, "disp", "front-scg"));
     const guarded = guardMarks(h2b);
     s2ok = envUnset && guarded;
     s2detail = `attempt ${attempt}: envUnset=${envUnset} guard=${guarded}`;
   }
-  results.push(verdict("S2 worker keeps SCG on (SCG_HOME unset, [self-check]/banner present)", s2ok, s2detail));
+  results.push(verdict("S2 worker keeps SCG on (inherits the hub env, no front SCG_HOME, [self-check]/banner present)", s2ok, s2detail));
 
   // S3: reopen the front by id after killing its pi: env kept
   const liveFront = (await list()).find((s) => s.sessionId === frontId);

@@ -132,7 +132,8 @@ async function resolveExplicit(deps, ctx, { id, list }) {
   if (live) return { action: "sent", session: live };
   const { hasFile, fileBase } = sessionFile(deps, id);
   if (!hasFile && deps.readDiscovery(id).state === "absent") throw new DispatchError("session_not_found", { sessionId: id });
-  return reopenOrWait(deps, ctx, { sessionId: id, fileBase, hasFile });
+  // A dead front reopened by id (send --session <frontId>) keeps its own env.
+  return reopenOrWait(deps, ctx, { sessionId: id, fileBase, hasFile, env: id === frontIdOrNull(deps) ? deps.frontEnv?.() : undefined });
 }
 
 /**

@@ -25,6 +25,7 @@ import {
   findSessionCwd,
   listSessionFileIds,
   sessionShellArgv,
+  validateSessionEnv,
 } from "@wirelessr/pi-webui-components/session-spawn.js";
 import { mergePinned, normalizeState, pruneState } from "../public/hub-state-logic.js";
 import { createCronRunner } from "./cron-runner.js";
@@ -211,9 +212,7 @@ function currentBusy(sessionId) {
  */
 function sessionEnv(raw) {
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "object" || Array.isArray(raw)) return false;
-  for (const [k, v] of Object.entries(raw)) if (!/^[A-Z_][A-Z0-9_]*$/.test(k) || typeof v !== "string") return false;
-  return raw;
+  return validateSessionEnv(raw) ?? false;
 }
 
 // Spawn a brand-new pi session directly (works even with zero existing
@@ -241,8 +240,8 @@ function openSession(sessionId, name, env) {
 // Clone (fork) an existing session into a new one. Like resume, cwd must be the
 // source session's original directory (fork reads its project-bound file), so
 // it's auto-resolved with the shared findSessionCwd.
-function cloneSession(sessionId, name, env) {
-  const cmd = buildForkSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-clone]", env });
+function cloneSession(sessionId, name) {
+  const cmd = buildForkSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-clone]" });
   return spawnDetached(sessionShellArgv(cmd), {
     cwd: findSessionCwd(sessionId) || homedir(),
     env: { ...process.env, PI_BRIDGE_DIR: BRIDGE_DIR },

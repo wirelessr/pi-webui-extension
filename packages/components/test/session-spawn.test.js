@@ -11,9 +11,13 @@ import {
   buildSpawnCommand,
   findSessionCwd,
   listSessionFileIds,
+  RESERVED_SESSION_ENV,
+  SPAWN_ENV_MARKER,
   sessionFileExists,
   sessionShellArgv,
   spawnEnvPrefix,
+  stripSessionEnv,
+  validateSessionEnv,
 } from "../src/session-spawn.js";
 
 describe("buildSpawnCommand", () => {
@@ -437,19 +441,51 @@ describe("spawnEnvPrefix and the per-session env on the builders", () => {
   test("empty or absent env leaves every command byte-identical to before", () => {
     assert.equal(spawnEnvPrefix(), "");
     assert.equal(spawnEnvPrefix({}), "");
+    assert.equal(buildSpawnCommand({ logFile: "/tmp/b.log" }), `tail -f /dev/null | pi --mode rpc 2>&1 1>/dev/null | sed -u "s/^/[new] /" >> '/tmp/b.log'`);
     assert.equal(buildSpawnCommand({ logFile: "/tmp/b.log" }), buildSpawnCommand({ logFile: "/tmp/b.log", env: {} }));
-    assert.equal(buildOpenSessionCommand({ sessionId: "a", logFile: "/tmp/b.log" }), buildOpenSessionCommand({ sessionId: "a", logFile: "/tmp/b.log", env: undefined }));
+    assert.equal(buildOpenSessionCommand({ sessionId: "a", logFile: "/tmp/b.log" }), `tail -f /dev/null | pi --mode rpc --session 'a' 2>&1 1>/dev/null | sed -u "s/^/[new] /" >> '/tmp/b.log'`);
   });
-  test("env sits after the pipe, right before pi, values single-quoted", () => {
+  test("env sits after the pipe, right before pi, values single-quoted, keys named by the marker", () => {
     const cmd = buildSpawnCommand({ logFile: "/tmp/b.log", env: { SCG_HOME: "/h/front-scg" } });
-    assert.ok(cmd.includes("tail -f /dev/null | env SCG_HOME='/h/front-scg' pi --mode rpc "), cmd);
+    assert.ok(cmd.includes(`tail -f /dev/null | env SCG_HOME='/h/front-scg' ${SPAWN_ENV_MARKER}='SCG_HOME' pi --mode rpc `), cmd);
     const open = buildOpenSessionCommand({ sessionId: "a", name: "n", logFile: "/tmp/b.log", env: { A: "1", B: "it's" } });
-    assert.ok(open.includes("| env A='1' B='it'\\''s' pi --mode rpc --name 'n' --session 'a'"), open);
+    assert.ok(open.includes(`| env A='1' B='it'\\''s' ${SPAWN_ENV_MARKER}='A B' pi --mode rpc --name 'n' --session 'a'`), open);
     const fork = buildForkSessionCommand({ sessionId: "a", logFile: "/tmp/b.log", env: { A: "1" } });
-    assert.ok(fork.includes("| env A='1' pi --mode rpc --fork 'a'"), fork);
+    assert.ok(fork.includes(`| env A='1' ${SPAWN_ENV_MARKER}='A' pi --mode rpc --fork 'a'`), fork);
   });
-  test("an invalid key or a non-string value is refused", () => {
-    assert.throws(() => spawnEnvPrefix({ "BAD KEY": "1" }), /invalid environment variable name: BAD KEY/);
-    assert.throws(() => spawnEnvPrefix({ A: 1 }), /environment variable A must be a string/);
+  test("an invalid key, a reserved key or a non-string value is refused", () => {
+    assert.throws(() => spawnEnvPrefix({ "BAD KEY": "1" }), /invalid session env: BAD KEY/);
+    assert.throws(() => spawnEnvPrefix({ A: 1 }), /invalid session env: A/);
+    for (const k of RESERVED_SESSION_ENV) {
+      assert.equal(validateSessionEnv({ [k]: "x" }), null, k);
+      assert.throws(() => spawnEnvPrefix({ [k]: "x" }), /invalid session env/, k);
+    }
+    assert.equal(validateSessionEnv(undefined).constructor, Object);
+    assert.deepEqual(validateSessionEnv({ A: "1" }), { A: "1" });
+    assert.equal(validateSessionEnv([1]), null);
+    assert.equal(validateSessionEnv("A=1"), null);
+    assert.equal(validateSessionEnv({ A: 1 }), null);
   });
+  test("stripSessionEnv drops the marker-listed keys and the marker, keeping the rest", () => {
+    const out = stripSessionEnv({ PATH: "/bin", SCG_HOME: "/h/front-scg", [SPAWN_ENV_MARKER]: "SCG_HOME" });
+    assert.deepEqual(out, { PATH: "/bin" });
+    assert.deepEqual(stripSessionEnv({ PATH: "/bin" }), { PATH: "/bin" });
+    assert.deepEqual(stripSessionEnv({ [SPAWN_ENV_MARKER]: "" }), {});
+  });
+});
+
+describe("the env reaches pi through the real shell (sh and zsh), hostile value verbatim, zshenv export overridden", () => {
+  const value = `a $(touch M1) '"b c'`;
+  for (const { shell, skip } of SHELLS) {
+    test(`spawn with env via ${shell}`, { skip }, () => {
+      const { log, inspected } = runSessionCommand((logFile) => buildSpawnCommand({ logFile, prefix: "[t]", env: { SCG_HOME: value } }), {
+        shell,
+        zshenv: "export SCG_HOME=from-zshenv\n",
+        piBody: 'printf "SCG=%s MARK=%s\\n" "$SCG_HOME" "$PI_SESSION_SPAWN_ENV" >&2',
+        inspect: (dir) => ["M1"].filter((m) => existsSync(join(dir, m))),
+      });
+      assert.equal(log, `[t] SCG=${value} MARK=SCG_HOME\n`);
+      assert.deepEqual(inspected, []);
+    });
+  }
 });

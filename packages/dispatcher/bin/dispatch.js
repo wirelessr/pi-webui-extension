@@ -116,7 +116,9 @@ export function buildDeps(env, io = {}) {
   // The front-only environment: the self-consistency-guard is turned off for the
   // front by pointing its SCG_HOME at a dispatcher-owned dir whose scg-mode is
   // "off" (a missing scg-mode file reads as "on", so the file is written). Workers
-  // are spawned without it. Knowledge of SCG stays here, not in the hub.
+  // are spawned without it. Knowledge of SCG stays here, not in the hub. Every
+  // init-front (a kept front included) rewrites the file, so a manual edit to
+  // "shadow" for diagnosis does not survive the supervisor's next init-front.
   const frontEnv = () => {
     const dir = join(config.dispatcherHome, "front-scg");
     fs.mkdirSync(dir, { recursive: true });
