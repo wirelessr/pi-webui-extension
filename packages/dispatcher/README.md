@@ -104,12 +104,12 @@ Exit codes: 0 the action happened (`kept`, `sent`, `created`, `reopened`, delive
   `--add` labels after the leading label tokens, keeping the title, and renames
   through the hub only when the name changes (`"changed":false` otherwise). An `--add`
   label that another live worker (the front excluded) already carries is refused with
-  `label_taken`, listing every such label and its holders, unless `--force`. A dead or
-  unknown session is `session_not_live` (never reopened); the front is
+  `label_taken`, listing every such label and its holders, unless `--force`. A dead,
+  unknown or mid-reload session is `session_not_live` (never reopened); the front is
   `session_is_front`; a label that is only part of a longer word cannot be removed
   (`label_not_removable`). Race: the name is read and replaced under the lock, but a
-  worker's own `report --label` renames outside it, so a rename between the read and
-  the write is lost (last writer wins). The same label in `--add` and `--remove` is a
+  worker's own `report --label` and the watcher's PR-label rename run outside it, so a
+  rename between the read and the write is lost (last writer wins). The same label in `--add` and `--remove` is a
   usage error. `skill/SKILL.md` says when the front uses it.
 - `report`: optional, run by a worker (`$PI_SESSION_ID`); adds `--label` labels to
   its own name, then delivers the report or question to the front.

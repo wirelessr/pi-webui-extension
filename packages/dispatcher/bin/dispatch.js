@@ -20,7 +20,8 @@
  * confirmed or queued); 1 a refusal or failure that is a normal outcome, with
  * explanatory JSON (candidates, session_transitioning, session_not_found,
  * lock_timeout, lock_hold_timeout, front_unavailable, front_json_corrupt,
- * delivered:false, hub_unavailable, session_start_timeout); 2 usage error.
+ * delivered:false, hub_unavailable, session_start_timeout; label: session_not_live, session_is_front,
+ * label_taken, label_not_removable); 2 usage error.
  */
 
 import { spawn as nodeSpawn } from "node:child_process";

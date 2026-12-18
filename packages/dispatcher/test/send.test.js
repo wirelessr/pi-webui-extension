@@ -848,8 +848,9 @@ describe("label (rename a live worker without a message)", () => {
   test("a label that cannot be removed (part of a longer word) is label_not_removable and nothing is renamed", async () => {
     e.hub.add("w", { sessionName: "ENG-1/ENG-2 x" });
     const r = await e.run("label", "--session", "w", "--remove", "ENG-1");
-    assert.deepEqual([r.code, r.out.error, r.out.labels], [1, "label_not_removable", ["ENG-1"]]);
+    assert.deepEqual([r.code, r.out.error, r.out.labels, r.out.name], [1, "label_not_removable", ["ENG-1"], "ENG-1/ENG-2 x"]);
     assert.equal(renames().length, 0);
+    assert.equal(nameOf("w"), "ENG-1/ENG-2 x");
   });
 
   test("a dead or unknown session is session_not_live: no reopen, no rename", async () => {
