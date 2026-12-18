@@ -12,14 +12,18 @@
  * markdown reflow), triggers the same follow decision. Render code no longer
  * touches scrolling at all, so "forgot to scroll" is structurally impossible.
  *
- * ENGAGEMENT MODEL (unchanged from classifyScrollEvent, now centralized):
+ * ENGAGEMENT MODEL:
  * - At the bottom → engaged (follow content, hide the jump button).
- * - The user scrolls away (wheel-up, drag, or a scroll with no recent
- *   auto-scroll to explain it) → disengaged (stop following, show the button).
+ * - The user scrolls away: upward scrollTop movement, an active touch/drag in
+ *   any direction, or downward movement accumulating past the at-bottom
+ *   threshold from the last followed position → disengaged (stop following,
+ *   show the button).
  * - Reaching the bottom again by any means → re-engaged.
- * A programmatic scroll we just performed must NOT be misread as the user
- * scrolling away, so away-from-bottom events within autoScrollWindowMs of our
- * last auto-scroll are ignored (they're our own scroll racing content growth).
+ * Small non-user shifts are ignored: own auto-scrolls and layout changes
+ * (composer growing/shrinking, an expanded block) can open a transient gap
+ * with scrollTop unchanged or moved only a few px. Those neither disengage nor
+ * (unless scrollTop is unchanged since the last accounted position) trigger a
+ * catch-up scroll.
  *
  * TESTABILITY: all browser primitives (MutationObserver, requestAnimationFrame,
  * performance.now) are injected, so unit tests drive the state machine with
@@ -30,7 +34,6 @@
  * @param {HTMLElement} opts.$messages — the transcript element whose growth drives follow
  * @param {HTMLElement} [opts.$button] — the "scroll to bottom" button (hidden while engaged)
  * @param {number} [opts.threshold=60] — "at bottom" tolerance in px
- * @param {number} [opts.autoScrollWindowMs=150] — how recent our auto-scroll must be to own an event
  * @param {number} [opts.logSize=200] — ring-buffer capacity for the diagnostic log
  * @param {() => void} [opts.onEngage] — called when follow transitions from
  *   disengaged back to engaged (the reader returned to the bottom).
@@ -47,7 +50,6 @@ export function createScrollFollow({
   $messages,
   $button = null,
   threshold = 60,
-  autoScrollWindowMs = 150,
   logSize = 200,
   logFn = () => {},
   onEngage = () => {},
@@ -56,7 +58,8 @@ export function createScrollFollow({
   observe = defaultObserve,
 }) {
   let engaged = true; // following the bottom
-  let lastAutoScrollAt = -Infinity; // now() of our last programmatic scrollTop write
+  let lastScrollTop = $chat.scrollTop; // last scrollTop we accounted for
+  let followTop = $chat.scrollTop; // scrollTop when we last sat at/followed the bottom
   let touchActive = false; // finger down (touch scroll)
   let dragActive = false; // mouse button down (scrollbar drag)
   let wheelUpPending = false; // a wheel-up gesture is awaiting its scroll event
@@ -107,8 +110,9 @@ export function createScrollFollow({
         record("skip-scroll", { reason, why: !active ? "inactive" : "disengaged" });
         return;
       }
-      lastAutoScrollAt = now();
       $chat.scrollTop = $chat.scrollHeight;
+      lastScrollTop = $chat.scrollTop;
+      followTop = lastScrollTop;
       record("auto-scroll", { reason });
     });
   }
@@ -134,38 +138,52 @@ export function createScrollFollow({
       record("skip-scroll", { reason, why: "inactive" });
       return;
     }
-    lastAutoScrollAt = now();
     $chat.scrollTop = $chat.scrollHeight;
+    lastScrollTop = $chat.scrollTop;
+    followTop = lastScrollTop;
     record("auto-scroll", { reason });
   }
 
-  // A raw scroll event on the pane. Classifies into engage / disengage / ignore
-  // using the same rules the old classifyScrollEvent encoded.
+  // A raw scroll event on the pane. Classifies into engage / disengage / ignore.
+  // Upward movement, an active touch/drag, or a cumulative downward move past
+  // the tolerance disengages; a transient gap from layout/content growth is
+  // ignored.
   function handleScroll() {
     const g = gap();
+    const top = $chat.scrollTop;
+    const prevTop = lastScrollTop;
+    const movedUp = top < prevTop;
+    lastScrollTop = top;
     if (g < threshold) {
       wheelUpPending = false;
+      followTop = top;
       setEngaged(true, "at-bottom");
       return;
     }
-    if (wheelUpPending) {
+    if (movedUp && wheelUpPending) {
       wheelUpPending = false;
-      setEngaged(false, "wheel-up");
+      setEngaged(false, "wheel-up"); // reason tag only; movedUp would disengage anyway
       return;
     }
-    if (touchActive || dragActive || now() - lastAutoScrollAt > autoScrollWindowMs) {
+    // A real user scroll away: upward movement, an active touch/drag, or
+    // downward movement past the tolerance (layout shifts move scrollTop only a
+    // few px). Small downward movement stays engaged but does not catch up.
+    if (touchActive || dragActive || movedUp || (engaged && top > followTop + threshold)) {
       setEngaged(false, "user-scroll-away");
       return;
     }
-    record("ignore-scroll", { gap: Math.round(g) }); // our own scroll racing growth
+    record("ignore-scroll", { gap: Math.round(g) }); // layout/content shift, not a user scroll
+    // scrollTop is unchanged since the last accounted position but the gap
+    // opened (own write raced content growth, or composer shrank the viewport):
+    // catch up on the next frame so the engaged reader stays pinned.
+    if (engaged && top === prevTop) scheduleScroll("layout-shift");
   }
 
-  // A wheel-up only ARMS disengagement: the next scroll event away from the
-  // bottom is then treated as the user's own scroll (even inside the
-  // autoScrollWindowMs where it would otherwise be dismissed as ours). A wheel
-  // that moves nothing — short transcript, already at the top, or a nested
-  // scrollable block that latches the gesture — produces no $chat scroll event
-  // and therefore never disengages follow.
+  // A wheel-up only tags the diagnostic reason for the next scroll event that
+  // actually moved the pane up (disengagement itself is driven by that upward
+  // movement in handleScroll). A wheel that moves nothing — short transcript, already at
+  // the top, or a nested scrollable block that latches the gesture — produces
+  // no $chat scroll event and therefore never disengages follow.
   function noteWheel(deltaY) {
     if (deltaY < 0) wheelUpPending = true;
   }
@@ -195,8 +213,9 @@ export function createScrollFollow({
     if (!snap) return;
     if (snap.engaged) {
       setEngaged(true, "restore-engaged");
-      lastAutoScrollAt = now();
       $chat.scrollTop = $chat.scrollHeight;
+      lastScrollTop = $chat.scrollTop;
+      followTop = lastScrollTop;
       record("auto-scroll", { reason: "restore-engaged" });
       return;
     }
@@ -204,6 +223,8 @@ export function createScrollFollow({
     // (collapsed height); re-assert the reader's disengaged state.
     setEngaged(false, "restore-disengaged");
     $chat.scrollTop = Math.min(snap.top, Math.max(0, $chat.scrollHeight - $chat.clientHeight));
+    lastScrollTop = $chat.scrollTop;
+    followTop = lastScrollTop;
   }
 
   // Session switch / history reload: reset to the default (engaged at bottom).
@@ -212,7 +233,8 @@ export function createScrollFollow({
     dragActive = false;
     wheelUpPending = false;
     active = true;
-    lastAutoScrollAt = -Infinity;
+    lastScrollTop = $chat.scrollTop;
+    followTop = lastScrollTop;
     setEngaged(true, reason);
   }
 

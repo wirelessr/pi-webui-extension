@@ -125,6 +125,7 @@ async function main() {
       ? { id: "e" + i, role: "user", text: "user message " + i + " " + "x".repeat(80) }
       : { id: "e" + i, role: "assistant", text: "assistant reply " + i + " " + "y".repeat(80) }));
     const record = (name, pass, detail) => results.push({ name, pass: !!pass, detail });
+    const pageStateGap = async ($chat) => ({ gap: Math.round($chat.scrollHeight - $chat.scrollTop - $chat.clientHeight), top: Math.round($chat.scrollTop), h: $chat.scrollHeight, ch: $chat.clientHeight });
     const gapOf = ($chat) => Math.round($chat.scrollHeight - $chat.scrollTop - $chat.clientHeight);
     const scrollUpTo = async (env, top) => {
       env.$chat.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
@@ -519,6 +520,29 @@ async function main() {
       record("wheel-up on inner scrollable block keeps following",
         gapOf($chat) <= 60 && $btn.classList.contains("hidden"),
         { gap: gapOf($chat), btnHidden: $btn.classList.contains("hidden"), innerTop: inner.scrollTop });
+    }
+
+    // 20) layout shift at the bottom (composer resize / append) must not disengage follow
+    {
+      const { chat, $chat, $scrollBottom: $btn } = window.makeChat();
+      chat.loadHistory(history(10), 0);
+      await settle();
+      const before = await pageStateGap($chat);
+      $chat.style.height = "300px"; // composer grew -> transcript viewport shrank
+      const shifted = await pageStateGap($chat);
+      // the browser fires a real scroll event when the pane adjusts; observed live
+      // as a small scrollTop increase on composer resize + append (still within tolerance)
+      $chat.scrollTop = $chat.scrollTop + 10;
+      await settle(150);
+      const engagedAfterShift = $btn.classList.contains("hidden");
+      chat.addMessage("user", "my next prompt");
+      chat.startAssistantMessage();
+      chat.handleEvent({ type: "text_delta", delta: "answer " + "a".repeat(400) });
+      await settle(250);
+      const after = await pageStateGap($chat);
+      record("layout shift at bottom keeps following",
+        before.gap <= 10 && shifted.gap > 60 && engagedAfterShift && after.gap <= 30 && $btn.classList.contains("hidden"),
+        { beforeGap: before.gap, shiftedGap: shifted.gap, engagedAfterShift, afterGap: after.gap, btnHidden: $btn.classList.contains("hidden") });
     }
 
     return results;

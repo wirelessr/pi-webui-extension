@@ -8,7 +8,7 @@ import { createScrollFollow } from "../src/scroll-follow.js";
 // clock, a synchronous raf (runs the callback immediately so we can assert on
 // results, not timers), and a manual observer whose callback we fire by hand.
 
-function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, autoScrollWindowMs, onEngage } = {}) {
+function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, onEngage } = {}) {
   const $chat = { scrollTop: 500, scrollHeight, clientHeight }; // gap = 0 → at bottom
   const $messages = {};
   const buttonClasses = new Set(["hidden"]);
@@ -29,7 +29,6 @@ function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, autoS
   const sf = createScrollFollow({
     $chat, $messages, $button,
     ...(threshold != null ? { threshold } : {}),
-    ...(autoScrollWindowMs != null ? { autoScrollWindowMs } : {}),
     ...(onEngage ? { onEngage } : {}),
     now, raf, observe,
   });
@@ -96,25 +95,63 @@ describe("handleScroll — classification", () => {
     assert.equal(h.buttonHidden(), true);
   });
 
-  test("away-from-bottom with a RECENT auto-scroll is ignored (our own scroll)", () => {
+  test("a post-write growth race (scrollTop unchanged) stays engaged and catches up", () => {
     const h = makeHarness();
-    // auto-scroll happened just now (mutate → auto-scroll sets lastAutoScrollAt)
-    h.grow(300); h.mutate();
-    // content grew again; a scroll event fires reading a transient gap
-    h.setGap(120);
-    h.advance(50); // within the 150ms window
+    h.grow(300); h.mutate(); // auto-scroll to the new bottom
+    // content grew right after our write, scrollTop did not move
+    h.$chat.scrollHeight = h.$chat.scrollTop + h.$chat.clientHeight + 200;
     h.sf.handleScroll();
-    assert.equal(h.sf.isEngaged(), true); // not disengaged by our own scroll
+    assert.equal(h.sf.isEngaged(), true);
+    // scheduled catch-up scrolls back to the bottom without waiting for a mutation
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
   });
 
-  test("touch drag away from bottom disengages even within the auto-scroll window", () => {
+  test("a small layout bump (<= threshold) is ignored; a larger downward scroll disengages", () => {
     const h = makeHarness();
-    h.grow(100); h.mutate(); // recent auto-scroll
-    h.sf.setTouch(true);
-    h.setGap(120);
-    h.advance(10); // within window, but touch is active
+    // engaged, content grew (expanded block/overlay) with scrollTop unchanged
+    h.$chat.scrollHeight = h.$chat.scrollTop + h.$chat.clientHeight + 400;
+    // browser layout adjustment of a few px: ignored, still engaged
+    h.$chat.scrollTop += 10;
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), true);
+    // user scrolls down further (cumulative > threshold): disengage, no yank
+    h.$chat.scrollTop += 100;
+    const expected = h.$chat.scrollTop;
     h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), false);
+    assert.equal(h.$chat.scrollTop, expected);
+    assert.ok(h.sf.getLog().some((e) => e.event === "disengage" && e.reason === "user-scroll-away"));
+    // a later mutation must not pull the reader to the bottom
+    h.grow(200); h.mutate();
+    assert.equal(h.$chat.scrollTop, expected);
+  });
+
+  test("an upward scrollTop move with no gesture disengages (PageUp/keyboard)", () => {
+    const h = makeHarness();
+    h.grow(300); h.mutate(); // auto-scroll
+    h.setGap(120); // scrollTop actually decreased
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), false);
+    assert.ok(h.sf.getLog().some((e) => e.event === "disengage" && e.reason === "user-scroll-away"));
+  });
+
+  test("touch drag away from bottom disengages", () => {
+    const h = makeHarness();
+    h.grow(100); h.mutate(); // auto-scroll
+    h.sf.setTouch(true);
+    h.setGap(120);
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), false);
+  });
+
+  test("wheel-up wins when the pane actually moves up", () => {
+    const h = makeHarness();
+    h.grow(300); h.mutate(); // auto-scroll
+    h.sf.noteWheel(-120);
+    h.setGap(120);
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), false);
+    assert.ok(h.sf.getLog().some((e) => e.event === "disengage" && e.reason === "wheel-up"));
   });
 
   test("scrollbar drag away from bottom disengages", () => {
@@ -155,17 +192,34 @@ describe("onEngage callback", () => {
   });
 });
 
+describe("layout shift while following (composer resize / append)", () => {
+  test("own send at the bottom keeps following after a layout-driven gap", () => {
+    const h = makeHarness();
+    // at the bottom; composer grew (chat clientHeight shrank), then a user
+    // bubble appended: gap opens while scrollTop never moved up
+    h.$chat.clientHeight = 476;
+    h.grow(127);
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), true);
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight); // caught up (scrollTop unchanged race)
+    h.mutate();
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
+    assert.equal(h.sf.isEngaged(), true);
+  });
+});
+
 describe("noteWheel", () => {
-  test("wheel-up arms disengagement: the resulting scroll away disengages", () => {
+  test("wheel-up tags the reason for the resulting upward scroll", () => {
     const h = makeHarness();
     h.sf.noteWheel(-120);
     h.setGap(400);
     h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), false);
+    assert.ok(h.sf.getLog().some((e) => e.event === "disengage" && e.reason === "wheel-up"));
   });
-  test("wheel-up wins even inside the auto-scroll window", () => {
+  test("upward scroll right after an auto-scroll disengages", () => {
     const h = makeHarness();
-    h.grow(300); h.mutate(); // recent auto-scroll (lastAutoScrollAt = now)
+    h.grow(300); h.mutate(); // auto-scroll just happened
     h.sf.noteWheel(-120);
     h.setGap(120);
     h.sf.handleScroll();
@@ -179,12 +233,13 @@ describe("noteWheel", () => {
     h.grow(600); h.mutate();
     assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
   });
-  test("wheel-down does not arm disengagement", () => {
+  test("wheel-down does not tag wheel-up", () => {
     const h = makeHarness();
     h.sf.noteWheel(120);
-    h.setGap(400); h.advance(500);
-    h.sf.handleScroll(); // normal user-scroll-away path still works
+    h.setGap(400);
+    h.sf.handleScroll(); // upward movement still disengages via the normal path
     assert.equal(h.sf.isEngaged(), false);
+    assert.ok(h.sf.getLog().some((e) => e.event === "disengage" && e.reason === "user-scroll-away"));
   });
   test("returning to the bottom clears a pending wheel-up", () => {
     const h = makeHarness();
@@ -256,9 +311,8 @@ describe("snapshot / restore — full transcript rebuild", () => {
     h.sf.restore(snap);
     assert.equal(h.sf.isEngaged(), true);
     assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
-    // a scroll event from the rebuild right after must not read as user scroll
-    h.setGap(120);
-    h.advance(50);
+    // a layout-driven gap right after must not read as a user scroll
+    h.grow(120);
     h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), true);
   });
@@ -293,9 +347,9 @@ describe("reset — session switch / history reload", () => {
     h.sf.setDrag(true);
     h.sf.reset();
     assert.equal(h.sf.isEngaged(), true);
-    // touch/drag and any pending wheel-up cleared: an away scroll long after
+    // touch/drag and any pending wheel-up cleared: a real upward scroll after
     // reset disengages via the normal path
-    h.setGap(400); h.advance(500); h.sf.handleScroll();
+    h.setGap(500); h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), false);
   });
 });
