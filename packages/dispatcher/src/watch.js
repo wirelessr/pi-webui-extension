@@ -56,10 +56,13 @@ import {
   isAssistant,
   isAssistantText,
   isReportFrom,
+  isSelfCheckEntry,
   isTranscriptInterrupted,
   joinReplies,
   neverReachedNotice,
   SINCE_RE,
+  selfCheckScope,
+  selfCheckState,
   timeoutNotice,
   turnReplies,
   volunteeredReport,
@@ -82,6 +85,16 @@ export const STATUS_FAILURES = 2;
 export const LIVENESS_CACHE_MS = 5000;
 /** Ceiling of the backoff between backwards scans for a token that keeps missing. */
 export const SCAN_BACKOFF_MAX_MS = 30000;
+/**
+ * The worker's self-consistency-guard (SCG) check runs after its turn is idle. The
+ * watcher gives a checking banner the start window to land (Round 1 takes p50
+ * 4.7 s, p99 28 s on the live log) and waits for the check to conclude up to the
+ * cap. A worker without SCG pays the start window, never the cap.
+ */
+export const WATCH_SCG_START_MS = 15000;
+export const WATCH_SCG_WAIT_MS = 240000;
+/** How often the history is re-read while the watcher waits for the guard. */
+export const WATCH_SCG_POLL_MS = 5000;
 /** How long an exit decision retries a watch lock it cannot get (two full lock waits). */
 export const END_RETRY_MS = 90000;
 
@@ -169,6 +182,9 @@ export async function runWatcher(o) {
     frontGoneMs: DELIVER_DEADLINE_MS,
     livenessCacheMs: LIVENESS_CACHE_MS,
     endRetryMs: END_RETRY_MS,
+    scgStartMs: WATCH_SCG_START_MS,
+    scgWaitMs: WATCH_SCG_WAIT_MS,
+    scgPollMs: WATCH_SCG_POLL_MS,
     ...o.cfg,
   };
   const procs = { pidAlive: o.pidAlive, procStart: o.procStart };
@@ -314,7 +330,7 @@ export async function runWatcher(o) {
     if (facts?.sig !== sig(pending, frontId)) {
       const f = await readFacts(pending);
       if (!f) return null;
-      facts = { sig: sig(pending, frontId), f };
+      facts = { sig: sig(pending, frontId), f, readAt: now() };
     }
     const f = facts.f;
     const seen = (t) => mem.get(t.token).busySeen;
@@ -323,6 +339,18 @@ export async function runWatcher(o) {
     if (mem.get(latest.token).index === null && !seen(latest)) return null;
     if (!seen(f.lastRan) && !f.assistantAfter) return null;
     if (now() - idleSince < (f.interrupted ? cfg.errorSettleMs : cfg.settleMs)) return null;
+    // The self-consistency-guard checks the idle reply and may inject a `[self-check]`
+    // turn with the correction: do not relay before it settles (facts re-read each poll).
+    const scg = selfCheckState(f.scope);
+    const scgPaused = () => {
+      if (now() - facts.readAt >= cfg.scgPollMs) facts = null; // re-read what the guard appended
+      return null;
+    };
+    if (scg === "checking" || scg === "awaiting-nudge") {
+      if (now() - idleSince < cfg.scgWaitMs) return scgPaused();
+    } else if (scg === "none" && now() - idleSince < cfg.settleMs + cfg.scgStartMs) {
+      return scgPaused();
+    }
     const suppress = f.rep ? await reportSuppresses(f, frontId) : false;
     if (suppress === "wait") return null;
     return { ran: f.ran, missing: f.missing, scope: f.scope, interrupted: f.interrupted, suppress };
@@ -445,7 +473,8 @@ export async function runWatcher(o) {
   async function act(d, frontId, all) {
     let newLabels = [];
     if (d.ran.length) {
-      const replies = turnReplies(d.scope);
+      const corrected = d.scope.some(isSelfCheckEntry);
+      const replies = turnReplies(corrected ? selfCheckScope(d.scope) : d.scope);
       const full = joinReplies(replies);
       lastReply = clipReply(full, cfg.replyMaxChars);
       const have = labelsInName(name);
@@ -465,7 +494,7 @@ export async function runWatcher(o) {
       const cut = full.length > cfg.replyMaxChars && o.replyCmd && SINCE_RE.test(first.token);
       const reply = cut ? clipReply(full, cfg.replyMaxChars, true) : lastReply;
       const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${first.token} --index ${mem.get(first.token).index} --turns ${replies.length}` : null;
-      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, watchToken }));
+      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, selfCheck: corrected, watchToken }));
     }
     if (d.missing.length) await send(frontId, (watchToken) => neverReachedNotice({ workerId, tokens: d.missing.map((t) => t.token), watchToken }));
     return end(d.missing.length ? "never-reached" : d.suppress ? "deduped-report" : "notified", all);

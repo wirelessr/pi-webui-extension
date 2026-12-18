@@ -32,6 +32,59 @@ export const SINCE_RE = /^[0-9A-Za-z-]+$/;
 /** Whether a history entry is the `user` entry carrying `token`. */
 export const carriesToken = (entry, token) => entry?.role === "user" && typeof entry.text === "string" && entry.text.includes(token);
 
+/**
+ * The self-consistency-guard's nudge: a `[self-check]` user message the extension
+ * injects after the reply it judged, which starts a new turn with the correction.
+ */
+export const SELF_CHECK_PREFIX = "[self-check]";
+export const isSelfCheckEntry = (e) => e?.role === "user" && typeof e.text === "string" && e.text.trimStart().startsWith(SELF_CHECK_PREFIX);
+
+/** A scg-status banner: the guard's persisted progress line (bridge helpers parseHistoryEntry sets `banner`). */
+export const isScgBanner = (e) => e?.banner === true;
+const isCheckingBanner = (e) => e?.level === "grey" && /^checking\b/.test(String(e?.text ?? ""));
+const isNudgeSentBanner = (e) => /\bnudge sent\b/.test(String(e?.text ?? ""));
+
+/**
+ * Where the worker's self-consistency-guard check stands, read from the entries
+ * after the send token:
+ *   "corrected"       a `[self-check]` nudge turn produced an assistant reply (the corrected one)
+ *   "checking"        the last scg-status banner is its "checking" line: the verifier runs
+ *   "awaiting-nudge"  a nudge was sent, or a `[self-check]` turn has no reply yet
+ *   "done"            a decision banner without a nudge
+ *   "none"            no banner and no nudge (guard off for the worker, or nothing landed yet)
+ * @param {Array<object>} entries
+ * @returns {"corrected"|"checking"|"awaiting-nudge"|"done"|"none"}
+ */
+export function selfCheckState(entries) {
+  const xs = entries ?? [];
+  let last = null;
+  let at = -1;
+  xs.forEach((e, i) => {
+    if (isScgBanner(e)) last = e;
+    if (isSelfCheckEntry(e)) at = i;
+  });
+  if (at >= 0) return xs.slice(at + 1).some(isAssistantText) ? "corrected" : "awaiting-nudge";
+  if (!last) return "none";
+  if (isCheckingBanner(last)) return "checking";
+  if (isNudgeSentBanner(last)) return "awaiting-nudge";
+  return "done";
+}
+
+/**
+ * Entries after the last `[self-check]` nudge (or all of them): the turns the
+ * guard's correction left as the worker's reply. The idle notice and `reply`
+ * both read replies from this scope, so the front never sees the pre-check text.
+ * @param {Array<object>} entries
+ */
+export function selfCheckScope(entries) {
+  const xs = entries ?? [];
+  let at = -1;
+  xs.forEach((e, i) => {
+    if (isSelfCheckEntry(e)) at = i;
+  });
+  return at < 0 ? xs : xs.slice(at + 1);
+}
+
 /** Whether a front history entry is a report or question `report` delivered for `workerId` carrying `token` (report.js reportText). */
 export function isReportFrom(entry, workerId, token) {
   if (!carriesToken(entry, token)) return false;
@@ -197,8 +250,10 @@ function fence(name, text, token) {
 const tokenLine = (watchToken) => `[watch-token ${watchToken}]`;
 
 /** `[dispatcher idle]`: the worker finished its turn (item 5). */
-export function idleNotice({ workerId, name, interrupted, reply, replyCmd = null, newLabels = [], watchToken }) {
-  const lines = [`[dispatcher idle] ${who(workerId, name)} finished its turn${interrupted ? ", interrupted" : ""}.`, fence(name, reply, watchToken)];
+export function idleNotice({ workerId, name, interrupted, reply, replyCmd = null, newLabels = [], selfCheck = false, watchToken }) {
+  const lines = [`[dispatcher idle] ${who(workerId, name)} finished its turn${interrupted ? ", interrupted" : ""}.`];
+  if (selfCheck) lines.push("its self-check corrected the reply: the earlier text was replaced, the corrected reply follows.");
+  lines.push(fence(name, reply, watchToken));
   if (replyCmd) lines.push(`full reply: ${replyCmd}`);
   if (newLabels.length) lines.push(`new labels: ${newLabels.join(", ")}`);
   lines.push(tokenLine(watchToken));

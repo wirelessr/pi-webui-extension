@@ -281,6 +281,8 @@ export async function runWatch(workerId, deps) {
       errorSettleMs: c.watchErrorSettleMs,
       historyMax: c.watchHistoryMax,
       replyMaxChars: c.watchReplyMaxChars,
+      scgStartMs: c.watchScgStartMs,
+      scgWaitMs: c.watchScgWaitMs,
       frontGoneMs: c.watchFrontGoneMs,
     },
     // Busy front: the inline busy cap, then the usual confirmer hand-off (target = the front: no loss notice).

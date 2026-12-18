@@ -33,6 +33,8 @@ beforeEach(async () => {
     procArgs: (p) => (e.alive.has(p) ? (e.args[p] ?? null) : null),
     gapMs: 0,
   });
+  // The existing scenarios are about the settle rule, not the guard: no start window unless a test sets one.
+  e.env.PI_DISPATCHER_WATCH_SCG_START_MS = "0";
   store = createWatchStore(e.home);
   t0 = e.clock.t;
 });
@@ -462,6 +464,112 @@ describe("dedupe with a volunteered report (judged from the worker's history)", 
     await watch();
     assert.equal(notices().length, 1);
     assert.ok(steers()[0].at < t0 + 10000);
+  });
+});
+
+describe("waiting for the worker's self-consistency-guard", () => {
+  const guard = (claim = "wrong claim") => ({ role: "user", text: `[self-check] 這是自動檢查器的提示\n1. 「${claim}」：檢查器判為無根據` });
+  const banner = (level, text) => ({ role: "system", banner: true, level, text });
+  /** Push `push(history)` once the fake clock reaches `at`, then make the worker busy until `until`. */
+  const at = (s, when, fn) => {
+    const prev = s.onStatus;
+    s.onStatus = (x) => {
+      if (prev) prev(x);
+      if (!when.done && e.clock.t >= when.at) {
+        when.done = true;
+        fn(x);
+      }
+    };
+  };
+  const set = (start, wait) => {
+    e.env.PI_DISPATCHER_WATCH_SCG_START_MS = String(start);
+    e.env.PI_DISPATCHER_WATCH_SCG_WAIT_MS = String(wait);
+  };
+
+  test("a check that nudges a corrected reply: the notice carries the corrected text only, after the guard turn settled", async () => {
+    set(15000, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-1 fix", history: [user("T1"), say("WRONG-CLAIM")] });
+    const when = { at: t0 + 8000, done: false };
+    at(w, when, (s) => {
+      s.history.push(banner("grey", "checking"));
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG-CLAIM / real output"), guard(), say("CORRECTED-REPLY"));
+    });
+    seed([tok("T1", { index: 0 })]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    const [n] = notices();
+    assert.ok(n.includes("\nCORRECTED-REPLY\n"), n);
+    assert.ok(!n.includes("WRONG-CLAIM"), n);
+    assert.match(n, /its self-check corrected the reply/);
+    assert.ok(steers()[0].at >= when.at + 5000, String(steers()[0].at - t0));
+  });
+
+  test("the first idle is not enough: a check still 'checking' holds the notice until the decision banner (awaiting-nudge until the [self-check] turn)", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { history: [user("T1"), say("WRONG-CLAIM")] });
+    const decided = { at: t0 + 40000, done: false };
+    // Decision banner and the nudge turn land in separate steps: no assistant reply at the nudge yet -> keeps waiting.
+    at(w, { at: t0 + 6000, done: false }, (s) => s.history.push(banner("grey", "checking")));
+    at(w, decided, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG-CLAIM / real"), guard());
+      s.busy = true; // the guard's steer starts a new turn
+    });
+    at(w, { at: t0 + 50000, done: false }, (s) => {
+      s.history.push(say("CORRECTED-REPLY"));
+      s.busy = false;
+    });
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.equal(notices().length, 1);
+    assert.ok(notices()[0].includes("CORRECTED-REPLY"), notices()[0]);
+    assert.ok(steers()[0].at >= t0 + 55000, String(steers()[0].at - t0));
+  });
+
+  test("a check that never concludes is capped at PI_DISPATCHER_WATCH_SCG_WAIT_MS", async () => {
+    set(0, 30000);
+    const w = e.hub.add("w", { history: [user("T1"), say("plain reply")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => s.history.push(banner("grey", "checking")));
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /plain reply/);
+    assert.ok(steers()[0].at >= t0 + 30000 && steers()[0].at < t0 + 40000, String(steers()[0].at - t0));
+  });
+
+  test("a worker without any guard evidence pays only the start window, not the wait cap", async () => {
+    set(15000, 240000);
+    e.hub.add("w", { history: [user("T1"), say("no guard here")] });
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /no guard here/);
+    assert.ok(steers()[0].at >= t0 + 20000 && steers()[0].at < t0 + 25000, String(steers()[0].at - t0));
+  });
+
+  test("a decision banner without a nudge releases the notice at the settle, before the start window ends", async () => {
+    set(15000, 240000);
+    const w = e.hub.add("w", { history: [user("T1"), say("verified reply")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => s.history.push(banner("yellow", "verified, no unsupported or contradicted sentence found")));
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /verified reply/);
+    assert.ok(!notices()[0].includes("self-check"));
+    assert.ok(steers()[0].at < t0 + 15000, String(steers()[0].at - t0));
+  });
+
+  test("the full reply command replays only the corrected reply, same as the notice", async () => {
+    set(0, 240000);
+    const long = "C".repeat(4000);
+    const w = e.hub.add("w", { history: [user("T1"), say("wrong")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => s.history.push(banner("red", "contradiction found, nudge sent: wrong / real"), guard(), say(long)));
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    const n = notices()[0];
+    const cmd = n.match(/^full reply: (.*)$/m);
+    assert.ok(cmd, "the notice names the reply command");
+    const args = cmd[1].split(" reply ")[1].split(" ");
+    const out = await rawReply(...args);
+    assert.equal(out.code, 0);
+    assert.ok(out.text.includes(long.slice(0, 100)), out.text);
+    assert.ok(!out.text.includes("wrong"));
   });
 });
 
