@@ -39,6 +39,7 @@ changes.
 node bin/dispatch.js init-front [--cwd DIR] [--no-bootstrap] [--no-kept-bootstrap]
 node bin/dispatch.js send [--labels A,B] [--session ID] [--cwd DIR] [--title T] [--no-preamble] [--no-watch] (--message TEXT | --message-file F)
 node bin/dispatch.js ls [--label A,B]
+node bin/dispatch.js label --session ID [--add A,B] [--remove C] [--force]
 node bin/dispatch.js reply --session ID --since TOKEN [--index N] [--turns N]
 node bin/dispatch.js report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
 ```
@@ -47,7 +48,8 @@ Exit codes: 0 the action happened (`kept`, `sent`, `created`, `reopened`, delive
 `confirmed` or `queued`); 1 a refusal or failure with explanatory JSON
 (`candidates`, `session_transitioning`, `session_not_found`, `lock_timeout`,
 `lock_hold_timeout`, `front_unavailable`, `front_json_corrupt`, `delivered:false`,
-`hub_unavailable`, `session_start_timeout`); 2 usage error.
+`hub_unavailable`, `session_start_timeout`, and for `label`: `session_not_live`,
+`session_is_front`, `label_taken`, `label_not_removable`); 2 usage error.
 
 - `init-front` (under the lock): keeps a live (or not provably dead) front; reopens
   a dead one by id; else creates one in the hub's default cwd (`--cwd DIR`
@@ -95,6 +97,20 @@ Exit codes: 0 the action happened (`kept`, `sent`, `created`, `reopened`, delive
   report is the only way back). A watch lock that cannot be had is `failed` too.
 - `ls`: the live sessions; with `--label`, those carrying every label, and when none
   is live the dead ones found by label in their session files (never the front).
+- `label`: renames a live worker's labels without delivering anything (no new turn).
+  Under `dispatch.lock` it reads the live list, removes the `--remove` labels from
+  the name (a word that is exactly the label once the punctuation around it, like
+  `UTF-8,` or `(ENG-1)`, is cut; a name emptied becomes `worker`), then adds the
+  `--add` labels after the leading label tokens, keeping the title, and renames
+  through the hub only when the name changes (`"changed":false` otherwise). An `--add`
+  label that another live worker (the front excluded) already carries is refused with
+  `label_taken`, listing every such label and its holders, unless `--force`. A dead or
+  unknown session is `session_not_live` (never reopened); the front is
+  `session_is_front`; a label that is only part of a longer word cannot be removed
+  (`label_not_removable`). Race: the name is read and replaced under the lock, but a
+  worker's own `report --label` renames outside it, so a rename between the read and
+  the write is lost (last writer wins). The same label in `--add` and `--remove` is a
+  usage error. `skill/SKILL.md` says when the front uses it.
 - `report`: optional, run by a worker (`$PI_SESSION_ID`); adds `--label` labels to
   its own name, then delivers the report or question to the front.
 - `_confirm <token> <file>`: internal, the detached confirmer below. It refuses

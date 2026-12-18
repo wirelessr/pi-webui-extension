@@ -96,6 +96,27 @@ export function addLabelsToName(name, labels) {
   return [...words.slice(0, lead), ...missing, ...words.slice(lead)].join(" ");
 }
 
+/**
+ * Remove labels from a session name: a word is dropped when, without the
+ * punctuation around it (`UTF-8,`, `(ENG-1)`), it is exactly one of `labels`
+ * (normalized like extractLabels). An emptied name is "worker" (as buildName).
+ * Nothing to drop: the name, trimmed. Idempotent. A label that is only part of a longer word stays: the caller
+ * checks `labelsInName` on the result.
+ * @param {string} name
+ * @param {string[]} labels
+ */
+export function removeLabelsFromName(name, labels) {
+  const drop = new Set(labels);
+  const current = String(name ?? "").trim();
+  const words = current.split(/\s+/).filter(Boolean);
+  const kept = words.filter((w) => {
+    const core = w.replace(/^[^\w#]+|[^\w#]+$/g, "");
+    return !(WHOLE_LABEL_RE.test(core) && drop.has(extractLabels(core)[0]));
+  });
+  if (kept.length === words.length) return current;
+  return kept.join(" ") || "worker";
+}
+
 // A `--labels` part must be one whole label, not text that merely contains one.
 const WHOLE_LABEL_RE = /^(?:[A-Z][A-Z0-9]+-\d+|(?:[\w.-]+\/)?[\w.-]*\w#\d+|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?:[/?#]\S*)?)$/;
 

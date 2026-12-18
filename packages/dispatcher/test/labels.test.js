@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { addLabelsToName, buildName, extractLabels, labelsInName, matchSessions, nameHasAll, parseLabelList } from "../src/labels.js";
+import { addLabelsToName, buildName, extractLabels, labelsInName, matchSessions, nameHasAll, parseLabelList, removeLabelsFromName } from "../src/labels.js";
 
 describe("extractLabels", () => {
   const cases = [
@@ -83,6 +83,33 @@ describe("names", () => {
     ["nothing to add on empty", "", [], ""],
   ];
   for (const [name, current, labels, want] of cases) test(`addLabelsToName: ${name}`, () => assert.equal(addLabelsToName(current, labels), want));
+});
+
+describe("removeLabelsFromName", () => {
+  const cases = [
+    ["leading label", "ENG-1 service#9 fix login", ["ENG-1"], "service#9 fix login"],
+    ["several, in the title too", "ENG-1 fix service#9 now", ["ENG-1", "service#9"], "fix now"],
+    ["punctuation-wrapped (the UTF-8, case)", "csv UTF-8, export", ["UTF-8"], "csv export"],
+    ["wrapped in parentheses", "fix (ENG-1) now", ["ENG-1"], "fix now"],
+    ["owner/repo form and PR URL normalize to the label", "see netSkope/service#9 and https://github.com/o/r/pull/5/ ok", ["service#9", "r#5"], "see and ok"],
+    ["emptied name is worker", "ENG-1 ENG-2", ["ENG-1", "ENG-2"], "worker"],
+    ["an empty name emptied of nothing is worker", "", ["ENG-1"], ""],
+    ["absent label: the name, trimmed and untouched", "  ENG-1   fix  ", ["ENG-2"], "ENG-1   fix"],
+    ["a label that is only part of a longer word stays", "ENG-1/ENG-2 x", ["ENG-1"], "ENG-1/ENG-2 x"],
+    ["unknown (null) name", null, ["ENG-1"], ""],
+    ["no labels to remove", "ENG-1 x", [], "ENG-1 x"],
+  ];
+  for (const [name, current, labels, want] of cases) {
+    test(name, () => {
+      assert.equal(removeLabelsFromName(current, labels), want);
+      // idempotent: a second run changes nothing
+      assert.equal(removeLabelsFromName(want, labels), want || "");
+    });
+  }
+  test("the removed labels are gone from labelsInName, the others stay", () => {
+    const next = removeLabelsFromName("ENG-1 service#9 UTF-8, work", ["ENG-1", "UTF-8"]);
+    assert.deepEqual([...labelsInName(next)], ["service#9"]);
+  });
 });
 
 describe("parseLabelList", () => {
