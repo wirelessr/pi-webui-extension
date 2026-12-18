@@ -33,8 +33,17 @@ describe("hub client against a fake hub", () => {
     assert.equal(typeof pid, "number");
     await client.newSession();
     await client.openSession("a");
+    // an optional env map (the front's SCG_HOME) travels in the body only when given
+    await client.newSession("/w", { SCG_HOME: "/h/front-scg" });
+    await client.openSession("a", { SCG_HOME: "/h/front-scg" });
     const posts = hub.callsTo(/^POST \/api\/(new|open)-session/).map((c) => c.body);
-    assert.deepEqual(posts, [{ cwd: "/w" }, {}, { sessionId: "a" }]);
+    assert.deepEqual(posts, [
+      { cwd: "/w" },
+      {},
+      { sessionId: "a" },
+      { cwd: "/w", env: { SCG_HOME: "/h/front-scg" } },
+      { sessionId: "a", env: { SCG_HOME: "/h/front-scg" } },
+    ]);
   });
 
   test("session-scoped calls go through /s/<id>/api/...", async () => {

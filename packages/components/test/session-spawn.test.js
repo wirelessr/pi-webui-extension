@@ -13,6 +13,7 @@ import {
   listSessionFileIds,
   sessionFileExists,
   sessionShellArgv,
+  spawnEnvPrefix,
 } from "../src/session-spawn.js";
 
 describe("buildSpawnCommand", () => {
@@ -430,4 +431,25 @@ describe("spawn: the log path is shell-safe", () => {
       assert.deepEqual(inspected, []);
     });
   }
+});
+
+describe("spawnEnvPrefix and the per-session env on the builders", () => {
+  test("empty or absent env leaves every command byte-identical to before", () => {
+    assert.equal(spawnEnvPrefix(), "");
+    assert.equal(spawnEnvPrefix({}), "");
+    assert.equal(buildSpawnCommand({ logFile: "/tmp/b.log" }), buildSpawnCommand({ logFile: "/tmp/b.log", env: {} }));
+    assert.equal(buildOpenSessionCommand({ sessionId: "a", logFile: "/tmp/b.log" }), buildOpenSessionCommand({ sessionId: "a", logFile: "/tmp/b.log", env: undefined }));
+  });
+  test("env sits after the pipe, right before pi, values single-quoted", () => {
+    const cmd = buildSpawnCommand({ logFile: "/tmp/b.log", env: { SCG_HOME: "/h/front-scg" } });
+    assert.ok(cmd.includes("tail -f /dev/null | env SCG_HOME='/h/front-scg' pi --mode rpc "), cmd);
+    const open = buildOpenSessionCommand({ sessionId: "a", name: "n", logFile: "/tmp/b.log", env: { A: "1", B: "it's" } });
+    assert.ok(open.includes("| env A='1' B='it'\\''s' pi --mode rpc --name 'n' --session 'a'"), open);
+    const fork = buildForkSessionCommand({ sessionId: "a", logFile: "/tmp/b.log", env: { A: "1" } });
+    assert.ok(fork.includes("| env A='1' pi --mode rpc --fork 'a'"), fork);
+  });
+  test("an invalid key or a non-string value is refused", () => {
+    assert.throws(() => spawnEnvPrefix({ "BAD KEY": "1" }), /invalid environment variable name: BAD KEY/);
+    assert.throws(() => spawnEnvPrefix({ A: 1 }), /environment variable A must be a string/);
+  });
 });

@@ -205,11 +205,22 @@ function currentBusy(sessionId) {
 // browser (added on send, removed when pi echoes the message back as a
 // user_message). See hub-app.js. No dispatch loop, no persistence, no pause.
 
+/**
+ * The optional per-session `env` of a new/open-session request: a plain object of
+ * string values (an absent one is undefined = no extra env; a malformed one is false).
+ */
+function sessionEnv(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) return false;
+  for (const [k, v] of Object.entries(raw)) if (!/^[A-Z_][A-Z0-9_]*$/.test(k) || typeof v !== "string") return false;
+  return raw;
+}
+
 // Spawn a brand-new pi session directly (works even with zero existing
 // sessions — no bridge to proxy through). The child writes its discovery
 // file into the hub's BRIDGE_DIR via the env below.
-function spawnSession(cwd) {
-  const cmd = buildSpawnCommand({ logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-new]" });
+function spawnSession(cwd, env) {
+  const cmd = buildSpawnCommand({ logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-new]", env });
   return spawnDetached(sessionShellArgv(cmd), {
     cwd: cwd || homedir(),
     env: { ...process.env, PI_BRIDGE_DIR: BRIDGE_DIR },
@@ -219,8 +230,8 @@ function spawnSession(cwd) {
 // Open (resume) an existing session by ID. cwd is auto-resolved (shared
 // findSessionCwd) from the session's own log so it comes back in the right
 // directory — pi refuses to resume from the wrong project directory.
-function openSession(sessionId, name) {
-  const cmd = buildOpenSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-open]" });
+function openSession(sessionId, name, env) {
+  const cmd = buildOpenSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-open]", env });
   return spawnDetached(sessionShellArgv(cmd), {
     cwd: findSessionCwd(sessionId) || homedir(),
     env: { ...process.env, PI_BRIDGE_DIR: BRIDGE_DIR },
@@ -230,8 +241,8 @@ function openSession(sessionId, name) {
 // Clone (fork) an existing session into a new one. Like resume, cwd must be the
 // source session's original directory (fork reads its project-bound file), so
 // it's auto-resolved with the shared findSessionCwd.
-function cloneSession(sessionId, name) {
-  const cmd = buildForkSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-clone]" });
+function cloneSession(sessionId, name, env) {
+  const cmd = buildForkSessionCommand({ sessionId, name, logFile: join(BRIDGE_DIR, "hub-spawn.log"), prefix: "[hub-clone]", env });
   return spawnDetached(sessionShellArgv(cmd), {
     cwd: findSessionCwd(sessionId) || homedir(),
     env: { ...process.env, PI_BRIDGE_DIR: BRIDGE_DIR },
@@ -422,8 +433,14 @@ const server = createServer(async (req, res) => {
 
   if (url === "/api/new-session" && req.method === "POST") {
     const body = await readJsonBody(req);
+    const env = sessionEnv(body.env);
+    if (env === false) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "env must be an object of string values" }));
+      return;
+    }
     try {
-      const pid = spawnSession(body.cwd);
+      const pid = spawnSession(body.cwd, env);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, pid }));
     } catch (err) {
@@ -440,8 +457,14 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({ error: "sessionId is required" }));
       return;
     }
+    const env = sessionEnv(body.env);
+    if (env === false) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "env must be an object of string values" }));
+      return;
+    }
     try {
-      const pid = openSession(body.sessionId, body.name);
+      const pid = openSession(body.sessionId, body.name, env);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, pid }));
     } catch (err) {
