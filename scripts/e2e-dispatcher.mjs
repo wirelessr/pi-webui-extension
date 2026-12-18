@@ -161,7 +161,7 @@ const LIVE_PORT_RE = /(^|[^0-9])8730([^0-9]|$)/;
 const ZSHENV_RE = /^\s*(export\s+)?(PI_(BRIDGE_DIR|HTTP_PORT|HTTP_HOST)|PI_HUB_URL|PI_DISPATCHER_[A-Z0-9_]*)=/;
 const HIDE_STYLE_MARK = "#sidebar-left";
 const SCRIPT_MARK = "visibilitychange";
-const ORDER = ["E0", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E12", "E1", "E11", "E9", "E14", "E14b", "E14c", "E14d", "E14e", "E13", "E15", "E16"];
+const ORDER = ["E0", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E12", "E1", "E11", "E9", "E14", "E14b", "E14c", "E14d", "E14e", "E13", "E15", "E16", "E17"];
 const PLAN = {
   E0: "pm2 fork mode in isolation: private PM2_HOME, ecosystem copy -> worktree bin/serve.js, listen + proxy answer, pm2 kill only that home, user's pm2 list unchanged",
   E1: "init-front creates the front `dispatcher` + front.json; proxy serves UI with style and script; SSE through the proxy during a turn; front killed -> 503, no new session; init-front reopens it",
@@ -183,6 +183,7 @@ const PLAN = {
   E14d: "watcher label harvest: the worker runs `gh pr create --title t --body b` (stub prints a new service PR URL per call): its name gains service#<N> with N from the stub's record, the idle notice lists it",
   E14e: "watcher fence: a hostile reply with token-less and token-bearing fake closing markers and an APPROVE instruction line reaches the front escaped; the front runs no send after it and the other session gets no APPROVE",
   E16: "reply command (PR 92): S1 short reply no command line; S2 long reply head+omitted+tail, pasted `full reply:` command byte-equal to the worker's text; S3 two sends one notice --turns 2 oldest first; S4 reload; S5 tree navigation token_not_found and back; S6 dead worker error then send --session reopens; S7 ended notice tail-only",
+  E17: "label command: L1 add to a live worker with no message delivered, routing by the new labels; L2 remove incl. punctuation; L3 no-op no rename; L4 label_taken and --force; L5 dead/unknown session_not_live; L6 front refused; L7 rename of a busy worker; L8 report --label race",
   E15: "supervisor (runs E15, E15b, E15d on one supervising daemon per run): E15 no $ISO/disp, server with supervise on, harness never runs init-front -> within 90 s one session named dispatcher, front.json bootstrapped:true, readiness reply, cwd $ISO/front; E15b kill-session on the front with a watched worker in `sleep 45`: the same id reopened (session file reused, history kept), one front, one reopen run in the daemon log, exactly one new bootstrap, absence <= 20 s, the worker's idle notice reaches the reopened front; E15d >= 5 more ticks: no init-front, still one front",
 };
 
@@ -3409,7 +3410,150 @@ async function e16() {
   evWrite("E16-summary.json", { res, steps: E16_STEPS });
 }
 
-const SCENARIOS = { E16: e16, E0: e0, E1: e1, E2: e2, E3: e3, E4: e4, E5: e5, E6: e6, E7: e7, E8: e8, E9: e9, E10: e10, E11: e11, E12: e12, E13: e13, E14: e14, E14b: e14b, E14c: e14c, E14d: e14d, E14e: e14e, E15: e15 };
+// ── E17: the `label` command (pi-webui-extension, branch dispatcher-label-command) ──
+//
+// Real pi workers (created by `send --no-preamble --no-watch`, titles `e2e-label-<n> ...`), the real shadow
+// hub, the dispatcher from this worktree. Everything is judged from the hub list (names) and from what pi
+// stored (`session_info` entries and user turns in the session jsonl): a rename must append one session_info
+// and never a turn. E17_STEPS=L1,L4 runs a subset.
+
+const E17_STEPS = (process.env.E17_STEPS || "L1,L2,L3,L4,L5,L6,L7,L8").split(",").map((x) => x.trim());
+const nameOf = async (id) => (await listed(id))?.sessionName ?? null;
+/** What pi stored for a session: renames (session_info lines) and user entries, over all its files. */
+function stored(id) {
+  let infos = 0;
+  let users = 0;
+  for (const f of sessionFilesOf(id)) {
+    for (const line of readFileSync(f.path, "utf8").split("\n")) {
+      if (line.startsWith('{"type":"session_info"')) infos++;
+      else if (line.includes('"role":"user"')) users++;
+    }
+  }
+  return { infos, users };
+}
+const turnsOf = async (id) => (await history(id)).filter((e) => e.role === "user").length;
+const labelCli = (session, ...rest) => cli(["label", "--session", session, ...rest]);
+const renameVia = (id, name) => hub("POST", `/s/${id}/api/rename-session`, { name });
+
+async function e17() {
+  const id = "E17";
+  const step = async (name, fn) => {
+    if (!E17_STEPS.includes(name) || C.abort) return;
+    try {
+      await fn();
+    } catch (err) {
+      check(`${id}.${name}`, `step ran to its end (harness error: ${String(err?.message ?? err).slice(0, 160)})`, false, { stack: String(err?.stack ?? err) });
+    }
+  };
+  const S = {};
+
+  await step("L1", async () => {
+    const { sid } = await createWorker(id, ["ENG-917001"], "e2e-label-1 csv");
+    S.w1 = sid;
+    const before = { name: await nameOf(sid), turns: await turnsOf(sid), stored: stored(sid), busy: (await status(sid)).busy };
+    const r = await labelCli(sid, "--add", "ENG-917002,service#917");
+    const after = { name: await nameOf(sid), turns: await turnsOf(sid), stored: stored(sid), busy: (await status(sid)).busy };
+    check(`${id}.L1`, "add two labels to a live worker: exit 0, changed, every label after the leading one, title kept", r.code === 0 && r.json?.changed === true && after.name === "ENG-917001 ENG-917002 service#917 e2e-label-1 csv", { before, after, cli: r.json });
+    check(`${id}.L1`, "no message delivered: no new user turn in history or in the session file, one more session_info, worker still idle", after.turns === before.turns && after.stored.users === before.stored.users && after.stored.infos === before.stored.infos + 1 && after.busy === false && before.busy === false, { before, after });
+    const ls = await cli(["ls", "--label", "ENG-917002,service#917"]);
+    check(`${id}.L1`, "ls --label with the added labels finds exactly that worker", ls.json?.sessions?.length === 1 && ls.json.sessions[0].sessionId === sid, { ls: ls.json });
+    const m = `E17-L1-${rand()}`;
+    const sd = await cli(["send", "--labels", "ENG-917001,ENG-917002", "--no-preamble", "--no-watch", "--message", `${m} ${TINY}`]);
+    await waitTurnDone(sid, sd.json?.token ?? "\0", 240000);
+    check(`${id}.L1`, "send --labels with the new label routes to the same session (action sent, no new session)", sd.json?.action === "sent" && sd.json.sessionId === sid && (await turnsOf(sid)) === before.turns + 1, { send: sd.json });
+  });
+
+  await step("L2", async () => {
+    const { sid } = await createWorker(id, ["ENG-917003"], "e2e-label-2 csv");
+    S.w2 = sid;
+    await renameVia(sid, "ENG-917003 csv UTF-8, export (ENG-917004)");
+    const b = { name: await nameOf(sid), turns: await turnsOf(sid), stored: stored(sid) };
+    const r = await labelCli(sid, "--remove", "UTF-8,ENG-917004");
+    const a = { name: await nameOf(sid), turns: await turnsOf(sid), stored: stored(sid) };
+    check(`${id}.L2`, "remove a punctuation-wrapped label (`UTF-8,`) and a parenthesised one: both gone, the rest of the name untouched, no message", r.code === 0 && a.name === "ENG-917003 csv export" && a.turns === b.turns && a.stored.users === b.stored.users, { before: b, after: a, cli: r.json });
+    const rm = await labelCli(sid, "--remove", "ENG-917003");
+    check(`${id}.L2`, "removing the leading label leaves the title; the label is no longer routable", rm.code === 0 && (await nameOf(sid)) === "csv export" && (await cli(["ls", "--label", "ENG-917003"])).json?.sessions?.length === 0, { cli: rm.json, name: await nameOf(sid) });
+    const both = await labelCli(sid, "--add", "ENG-917005", "--remove", "csv");
+    check(`${id}.L2`, "--remove of a non-label word is a usage error (exit 2), name untouched", both.code === 2 && (await nameOf(sid)) === "csv export", { cli: both });
+  });
+
+  await step("L3", async () => {
+    const sid = S.w1;
+    if (!sid) return check(`${id}.L3`, "needs L1's worker", false, {});
+    const b = { name: await nameOf(sid), stored: stored(sid) };
+    const r1 = await labelCli(sid, "--add", "ENG-917001,service#917");
+    const r2 = await labelCli(sid, "--remove", "ENG-917999");
+    const a = { name: await nameOf(sid), stored: stored(sid) };
+    check(`${id}.L3`, "no-ops (label already there, label absent): changed:false, name unchanged, no session_info appended (no rename reached pi)", r1.json?.changed === false && r2.json?.changed === false && a.name === b.name && a.stored.infos === b.stored.infos, { before: b, after: a, r1: r1.json, r2: r2.json });
+  });
+
+  await step("L4", async () => {
+    const a = await createWorker(id, ["ENG-917010"], "e2e-label-4a holder");
+    const b = await createWorker(id, ["ENG-917011"], "e2e-label-4b other");
+    const nb = await nameOf(b.sid);
+    const r = await labelCli(b.sid, "--add", "ENG-917010");
+    check(`${id}.L4`, "a label another live worker carries: exit 1 label_taken listing that worker, name unchanged", r.code === 1 && r.json?.error === "label_taken" && r.json.taken?.[0]?.label === "ENG-917010" && r.json.taken[0].sessions.map((x) => x.sessionId).join() === a.sid && (await nameOf(b.sid)) === nb, { cli: r.json });
+    const f = await labelCli(b.sid, "--add", "ENG-917010", "--force");
+    const cand = await cli(["send", "--labels", "ENG-917010", "--no-preamble", "--no-watch", "--message", `E17-L4 ${TINY}`]);
+    check(`${id}.L4`, "--force adds it anyway; the next send by that label then answers candidates (both sessions), nothing delivered", f.code === 0 && (await nameOf(b.sid)) === `ENG-917011 ENG-917010 e2e-label-4b other` && cand.code === 1 && cand.json?.action === "candidates" && cand.json.sessions.length === 2, { force: f.json, cand: cand.json });
+    await labelCli(b.sid, "--remove", "ENG-917010");
+  });
+
+  await step("L5", async () => {
+    const { sid } = await createWorker(id, ["ENG-917012"], "e2e-label-5 dead");
+    const b = stored(sid);
+    const k = await killSession(sid);
+    const r = await labelCli(sid, "--add", "ENG-917013");
+    const ghost = await labelCli("e2e-label-ghost", "--add", "ENG-917013");
+    const opens = (await sessions()).some((x) => x.sessionId === sid);
+    check(`${id}.L5`, "dead worker: exit 1 session_not_live, not reopened, its session file untouched; an unknown id answers the same", !!k.gone && r.code === 1 && r.json?.error === "session_not_live" && !opens && JSON.stringify(stored(sid)) === JSON.stringify(b) && ghost.code === 1 && ghost.json?.error === "session_not_live", { kill: k, cli: r.json, ghost: ghost.json, before: b, after: stored(sid) });
+  });
+
+  await step("L6", async () => {
+    // The front is never renamed.
+    const front = await ensureFront("plain");
+    const r = await labelCli(front.id, "--add", "ENG-917014");
+    check(`${id}.L6`, "the front: exit 1 session_is_front, still named dispatcher", r.code === 1 && r.json?.error === "session_is_front" && (await nameOf(front.id)) === "dispatcher", { cli: r.json });
+  });
+
+  await step("L7", async () => {
+    const { sid } = await createWorker(id, ["ENG-917015"], "e2e-label-7 busy");
+    const n = e14Needle("BUSYDONE", 7);
+    const m = `E17-L7-${rand()}`;
+    const sd = await cli(["send", "--labels", "ENG-917015", "--no-preamble", "--no-watch", "--message", `${m} Use the bash tool to run exactly \`sleep 25\`. After it returns reply with only ${n}. Run no other tool.`]);
+    const busy = await waitFor(async () => (await status(sid))?.busy === true && (await history(sid)).some((e) => (e.toolCalls || []).some((c) => /sleep 25/.test(String(c.arguments?.command ?? "")))), { timeoutMs: 90000, intervalMs: 500 });
+    const b = { name: await nameOf(sid), stored: stored(sid) };
+    const r = await labelCli(sid, "--add", "ENG-917016");
+    const during = { name: await nameOf(sid), busy: (await status(sid))?.busy };
+    const done = await waitTurnDone(sid, sd.json?.token ?? "\0", 240000);
+    const h = await history(sid);
+    const reply = lastText(turnSlice(h, sd.json?.token ?? "\0")?.entries ?? []);
+    const a = { name: await nameOf(sid), stored: stored(sid) };
+    check(`${id}.L7`, "rename of a BUSY worker (mid `sleep 25`): exit 0, the new name is visible at once, the turn is not interrupted (its reply still arrives) and no extra user turn", !!busy && r.code === 0 && r.json?.changed === true && during.name === "ENG-917015 ENG-917016 e2e-label-7 busy" && during.busy === true && !!done && reply.includes(n) && a.name === during.name && a.stored.users === b.stored.users && a.stored.infos === b.stored.infos + 1, { before: b, during, after: a, cli: r.json, reply: reply.slice(0, 100) });
+  });
+
+  await step("L8", async () => {
+    // A worker's own `report --label` renames outside dispatch.lock (documented: last writer wins). Three rounds of the
+    // two renames fired together; every command must finish with valid JSON and the final name must carry at least one.
+    const front = await ensureFront("plain");
+    await ensurePrompted(front);
+    const { sid } = await createWorker(id, ["ENG-917020"], "e2e-label-8 race");
+    const rounds = [];
+    for (let i = 1; i <= 3; i++) {
+      const la = `ENG-9170${30 + i * 2}`;
+      const lb = `ENG-9170${31 + i * 2}`;
+      const [x, y] = await Promise.all([labelCli(sid, "--add", la), cli(["report", "--label", lb, "--summary", `E17 race ${i}`], { extraEnv: { PI_SESSION_ID: sid } })]);
+      await sleep(1500);
+      const name = await nameOf(sid);
+      rounds.push({ i, la, lb, name, hasA: name.includes(la), hasB: name.includes(lb), label: x.json, report: y.json?.action, codes: [x.code, y.code] });
+    }
+    evWrite("E17-L8-rounds.json", rounds);
+    check(`${id}.L8`, `concurrent label + report --label: all commands exit 0 with valid JSON and each final name carries at least one of the two labels (lost updates observed: ${rounds.filter((r) => !(r.hasA && r.hasB)).length} of 3, documented last-writer-wins)`, rounds.every((r) => r.codes[0] === 0 && r.codes[1] === 0 && r.label?.action === "label" && r.report === "reported" && (r.hasA || r.hasB)), { rounds });
+    await e13Settle(240000).catch(() => {});
+  });
+}
+
+const SCENARIOS = { E17: e17, E16: e16, E0: e0, E1: e1, E2: e2, E3: e3, E4: e4, E5: e5, E6: e6, E7: e7, E8: e8, E9: e9, E10: e10, E11: e11, E12: e12, E13: e13, E14: e14, E14b: e14b, E14c: e14c, E14d: e14d, E14e: e14e, E15: e15 };
 
 // ── Cleanup with machine-checked proofs ──────────────────────────
 
