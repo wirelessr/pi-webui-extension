@@ -63,24 +63,59 @@ export function sessionShellArgv(cmd, deps = {}) {
 }
 
 const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/;
+/** Keys a per-session env must not set: the bridge wiring, and the marker itself. */
+export const RESERVED_SESSION_ENV = new Set(["PI_BRIDGE_DIR", "PI_HTTP_PORT", "PI_HTTP_HOST", "PI_SESSION_SPAWN_ENV"]);
+/** Names the keys a session's spawn env set (space separated), so its own children can drop them. */
+export const SPAWN_ENV_MARKER = "PI_SESSION_SPAWN_ENV";
 
 /**
- * `env K=V ... ` prefix for the pi process of a session command, or "" when
- * `env` is empty. Values are shQuoted; keys must be plain environment names.
- * The prefix sits after the pipe, so it applies to pi only (not tail/sed), and
- * being a command it wins over whatever ~/.zshenv exports.
+ * Check an optional per-session env map (a plain object of string values, no
+ * reserved keys). Returns the map (a copy) or null when it is malformed.
+ * @param {unknown} raw
+ * @returns {Record<string,string>|null}
+ */
+export function validateSessionEnv(raw) {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!ENV_KEY.test(k) || RESERVED_SESSION_ENV.has(k) || typeof v !== "string") return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * A child process env with the per-session keys of its parent removed: a session
+ * spawned with a per-session env (`env K=V pi ...`, marked by SPAWN_ENV_MARKER)
+ * must not hand those keys on to the sessions it spawns or recovers itself.
+ * @param {Record<string,string|undefined>} sourceEnv
+ */
+export function stripSessionEnv(sourceEnv) {
+  const out = { ...sourceEnv };
+  const names = String(out[SPAWN_ENV_MARKER] ?? "")
+    .split(" ")
+    .filter(Boolean);
+  for (const k of names) delete out[k];
+  delete out[SPAWN_ENV_MARKER];
+  return out;
+}
+
+/**
+ * `env K=V ... K1 K2 ` prefix for the pi process of a session command, or ""
+ * when `env` is empty. Values are shQuoted; keys must be plain, non-reserved
+ * environment names; the marker names them so the session's own spawns drop
+ * them. The prefix sits after the pipe, so it applies to pi only (not tail/sed),
+ * and being a command it wins over whatever ~/.zshenv exports.
  * @param {Record<string,string>} [env]
  */
 export function spawnEnvPrefix(env) {
   const entries = Object.entries(env ?? {});
   if (!entries.length) return "";
-  return `env ${entries
-    .map(([k, v]) => {
-      if (!ENV_KEY.test(k)) throw new Error(`invalid environment variable name: ${k}`);
-      if (typeof v !== "string") throw new Error(`environment variable ${k} must be a string`);
-      return `${k}=${shQuote(v)}`;
-    })
-    .join(" ")} `;
+  const bad = validateSessionEnv(Object.fromEntries(entries));
+  if (!bad) throw new Error(`invalid session env: ${entries.map(([k]) => k).join(", ")}`);
+  const marker = `${SPAWN_ENV_MARKER}=${shQuote(entries.map(([k]) => k).join(" "))}`;
+  return `env ${entries.map(([k, v]) => `${k}=${shQuote(v)}`).join(" ")} ${marker} `;
 }
 
 /**

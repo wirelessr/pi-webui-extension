@@ -728,14 +728,10 @@ describe("init-front: the front-only environment (self-consistency-guard off)", 
     assert.deepEqual(body, { env: { SCG_HOME: join(e.home, "front-scg") } });
     // a missing scg-mode reads as "on" in the guard, so the file must say off
     assert.equal(readFileSync(join(e.home, "front-scg", "scg-mode"), "utf8"), "off\n");
-    // a worker created by send gets no env
+    // a worker created by send gets no env (the reopened dead worker's body is asserted in the S5/F6 test)
     await e.run("send", "--labels", "ENG-1", "--message", "work");
     const worker = e.hub.callsTo(/^POST \/api\/new-session/)[1];
     assert.equal("env" in worker.body, false);
-    // and a worker reopened by id gets none either
-    e.hub.sessions.get(r.out.sessionId).live = false;
-    await e.run("send", "--labels", "ENG-2", "--message", "more");
-    assert.ok(e.hub.callsTo(/^POST \/api\/open-session/).every((c) => !c.body.env));
   });
 });
 
