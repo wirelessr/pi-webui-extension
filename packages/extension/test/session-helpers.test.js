@@ -250,6 +250,19 @@ describe("recoverStaleSessions", () => {
     assert.equal(deps.calls.deleted.length, 0);
   });
 
+  test("leaves a session spawned with a per-session env for its owner (spawnEnv in the discovery file)", () => {
+    const store = {
+      "f.json": { pid: 100, sessionId: "f", sessionName: "dispatcher", cwd: "/a", sessionFile: "/f1", spawnEnv: "SCG_HOME" },
+      "w.json": { pid: 200, sessionId: "w", sessionFile: "/f2" },
+    };
+    const deps = mockDeps(store, { alivePids: [] });
+    assert.deepEqual(recoverStaleSessions(deps), ["w"]);
+    assert.deepEqual(deps.calls.opened, [{ sid: "w", name: undefined, cwd: undefined }]);
+    assert.deepEqual(deps.calls.claimed, ["w.json"]);
+    assert.equal(deps.calls.deleted.length, 0);
+    assert.equal(deps.calls.claimed.includes("f.json"), false);
+  });
+
   test("skips sessions whose process is still alive", () => {
     const store = { "s1.json": { pid: 100, sessionId: "s1", sessionFile: "/f1" } };
     const deps = mockDeps(store, { alivePids: [100] });

@@ -103,6 +103,10 @@ export function recoverStaleSessions({
     const livenessPid = content?.piPid ?? content?.pid;
     if (!livenessPid || isPidAlive(livenessPid)) continue;
 
+    // A session spawned with a per-session env (its discovery file names the keys):
+    // only its owner can reopen it with that env, so leave the file for them.
+    if (content.spawnEnv) continue;
+
     // Dead session. Drop (don't recover) if it's our own stale file, or its
     // underlying session file is gone.
     if (content.sessionId === ownSessionId || (content.sessionFile && !sessionFileExists(content.sessionFile))) {

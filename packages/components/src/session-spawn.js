@@ -88,7 +88,9 @@ export function validateSessionEnv(raw) {
 /**
  * A child process env with the per-session keys of its parent removed: a session
  * spawned with a per-session env (`env K=V pi ...`, marked by SPAWN_ENV_MARKER)
- * must not hand those keys on to the sessions it spawns or recovers itself.
+ * must not hand those keys on to the sessions it spawns or recovers itself. The
+ * keys are deleted, not restored to a value the parent had before: the spawner's
+ * own env is the from-scratch environment for the child.
  * @param {Record<string,string|undefined>} sourceEnv
  */
 export function stripSessionEnv(sourceEnv) {
