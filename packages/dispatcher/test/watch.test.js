@@ -577,7 +577,7 @@ describe("waiting for the worker's self-consistency-guard", () => {
   test("a banner judged on an earlier reply (leafFor) is not this turn's banner", async () => {
     set(15000, 240000);
     e.hub.add("w", {
-      history: [user("T1"), { ...say("old"), id: "r1" }, { ...say("NEW-REPLY"), id: "r2" }, banner("yellow", "verified, no unsupported or contradicted sentence found", "r1")],
+      history: [user("T1"), { ...say("old"), id: "r1" }, user("T0"), { ...say("NEW-REPLY"), id: "r2" }, banner("yellow", "verified, no unsupported or contradicted sentence found", "r1")],
     });
     seed([tok("T1", { index: 0 })]);
     await watch();

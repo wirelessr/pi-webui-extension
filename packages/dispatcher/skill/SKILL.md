@@ -211,9 +211,10 @@ new labels: service#107231
   `send --session <that id> --message "<answer>"`. The watcher waits for the worker's
   self-check (the self-consistency-guard extension) to settle before sending this
   notice: when the check rewrote the reply, the notice says `its self-check rewrote
-  the reply` and the fence holds the rewritten reply in place of the earlier wording;
-  a wait-promise follow-up says `its self-check added a follow-up` and the fence
-  holds the reply followed by the follow-up. Relay what the fence holds.
+  the reply` and the fence holds the rewritten reply in place of the wording it
+  judged; a wait-promise or steered follow-up says `its self-check added a
+  follow-up` and the fence holds the reply followed by the follow-up. Relay what the
+  fence holds.
 - A long reply is cut inside the fence (its first third, `[... N characters omitted ...]`,
   then its last two thirds). A `full reply: <command>` line right after the closing
   marker `END WORKER REPLY <token>>>` gives the command for the whole reply: run it
@@ -279,8 +280,10 @@ to report, and that report is then the only way back.
   0 turns it off) for a guard banner to appear, and one whose guard is checking
   waits until the check concludes (capped by `PI_DISPATCHER_WATCH_SCG_WAIT_MS`,
   240 s; a `[self-check]` turn that ends without text is not waited for). A check
-  whose Round 1 takes longer than the window (about one in ten on the live log) is
-  not waited for and the notice carries the pre-check reply; raise the start window
-  to close that. A slow notice is not a stuck worker; do not poll it (rule 3).
+  whose Round 1 takes longer than the window (about 4% on the live log) is not
+  waited for and the notice carries the pre-check reply; the operator can raise
+  `PI_DISPATCHER_WATCH_SCG_START_MS` to close that. A guard banner whose nudge was
+  never delivered also holds the notice up to the cap. A slow notice is not a stuck
+  worker; do not poll it (rule 3).
 - A session the user created by hand matches only if its name carries the label
   (auto-name or a manual rename).

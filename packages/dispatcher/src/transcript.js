@@ -44,33 +44,49 @@ export const isScgBanner = (e) => e?.banner === true;
 const isCheckingBanner = (e) => e?.level === "grey" && /^checking\b/.test(String(e?.text ?? ""));
 const isNudgeSentBanner = (e) => /\bnudge sent\b/.test(String(e?.text ?? ""));
 
-/** Whether the entry is the guard's wait nudge (it tells the worker not to rewrite the reply). */
+/** The guard's wait nudge and its steered variant both tell the worker not to rewrite the reply. */
 const WAIT_NUDGE_RE = /\bDo not rewrite the previous reply\b/i;
+const STEERED_NUDGE_RE = /不要在其中重貼|你可能正在處理使用者較新的請求/;
+
+/** End (exclusive) of the turn the `[self-check]` entry at `at` opened: the next user entry, or the array end. */
+function nudgeTurnEnd(xs, at) {
+  for (let i = at + 1; i < xs.length; i++) if (xs[i]?.role === "user") return i;
+  return xs.length;
+}
 
 /**
  * Where the worker's self-consistency-guard check stands, read from the entries
  * after the send token:
- *   "corrected"       a `[self-check]` nudge turn produced an assistant reply (the rewritten one)
+ *   "corrected"       the last `[self-check]` turn produced an assistant reply (the rewritten one)
  *   "checking"        the last scg-status banner is its "checking" line: the verifier runs
  *   "awaiting-nudge"  a nudge was sent, or a `[self-check]` turn has no reply yet
  *   "done"            a decision banner without a nudge
- *   "none"            no banner and no nudge (guard off for the worker, or nothing landed yet)
- * A banner belongs to the reply it judged (`leafFor` = that entry's id): one held
- * from an earlier turn and flushed later is not this turn's banner.
+ *   "none"            no banner and no nudge for the current turn (guard off, or nothing landed yet;
+ *                     also when a newer user turn follows the nudge turn)
+ * A banner belongs to the turn it judged (`leafFor` = an entry id of that turn): one
+ * held from an earlier turn and flushed later is not this turn's banner.
  * @param {Array<object>} entries
  * @returns {"corrected"|"checking"|"awaiting-nudge"|"done"|"none"}
  */
 export function selfCheckState(entries) {
   const xs = entries ?? [];
-  let replyId = null;
   let at = -1;
+  let turnStart = 0;
   xs.forEach((e, i) => {
     if (isSelfCheckEntry(e)) at = i;
-    else if (isAssistantText(e) && e.id) replyId = e.id;
+    else if (e?.role === "user") turnStart = i + 1;
   });
-  if (at >= 0) return xs.slice(at + 1).some(isAssistantText) ? "corrected" : "awaiting-nudge";
+  if (at >= 0) {
+    const end = nudgeTurnEnd(xs, at);
+    if (!xs.slice(at + 1, end).some(isAssistantText)) return "awaiting-nudge";
+    if (end === xs.length) return "corrected";
+    // A newer user turn followed the nudge turn: that turn's own state is what matters.
+    at = -1;
+  }
+  const turnIds = new Set();
+  for (const e of xs.slice(turnStart)) if (e?.id && !isScgBanner(e)) turnIds.add(e.id);
   let last = null;
-  for (const e of xs) if (isScgBanner(e) && (!e.leafFor || !replyId || e.leafFor === replyId)) last = e;
+  for (const e of xs) if (isScgBanner(e) && (!e.leafFor || !turnIds.size || turnIds.has(e.leafFor))) last = e;
   if (!last) return "none";
   if (isCheckingBanner(last)) return "checking";
   if (isNudgeSentBanner(last)) return "awaiting-nudge";
@@ -81,21 +97,22 @@ export function selfCheckState(entries) {
  * The replies of `entries` (from the send token) after the guard's nudge at
  * index `at` (default: the last `[self-check]` entry). A rewrite nudge replaces
  * only the turn it judged (the turn just before it; earlier turns of the batch
- * stay); a wait nudge ("Do not rewrite the previous reply") keeps that turn and
- * adds the nudge turn after it. No nudge, or a nudge turn without text: plain
- * turnReplies. The idle notice and `reply` both call this, so they agree.
+ * stay); a wait or steered nudge keeps everything and adds the nudge turn's
+ * reply after it. No nudge, or a nudge turn without text: plain turnReplies.
+ * The idle notice and `reply` both call this, so they agree.
  * @param {Array<object>} entries
  * @param {number} [at]
  * @returns {{replies: string[], kind: "none"|"replaced"|"followed-up"}}
  */
 export function selfCheckReplies(entries, at) {
   const xs = entries ?? [];
-  if (at === undefined) xs.forEach((e, i) => (at = isSelfCheckEntry(e) ? i : at));
+  if (at === undefined) at = selfCheckIndex(xs);
   if (at === undefined || at < 0 || !isSelfCheckEntry(xs[at])) return { replies: turnReplies(xs), kind: "none" };
   const before = xs.slice(0, at);
-  const afterReplies = turnReplies(xs.slice(at + 1));
+  const afterReplies = turnReplies(xs.slice(at + 1, nudgeTurnEnd(xs, at)));
   if (!afterReplies.length) return { replies: turnReplies(xs), kind: "none" };
-  if (WAIT_NUDGE_RE.test(String(xs[at].text ?? ""))) return { replies: [...turnReplies(before), ...afterReplies], kind: "followed-up" };
+  const text = String(xs[at].text ?? "");
+  if (WAIT_NUDGE_RE.test(text) || STEERED_NUDGE_RE.test(text)) return { replies: [...turnReplies(before), ...afterReplies], kind: "followed-up" };
   let lastUser = -1;
   before.forEach((e, i) => {
     if (e?.role === "user") lastUser = i;
