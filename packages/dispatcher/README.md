@@ -245,7 +245,9 @@ bridge's buffered `done` event that the window-refresh fallback relies on; notic
 to a front that is gone are lost; a confirmer's own lost notice is a single
 delivery without a further hand-off, and a resend that lands after it declared the
 loss is not announced (the watcher may already have dropped that token); the
-`[dispatcher ended]` notice carries only the last reply the watcher had read.
+`[dispatcher ended]` notice carries only the last reply the watcher had read; a hub
+restart or `pm2 restart pi-dispatcher` interrupts every running session (worker
+turns observed aborted within ~1 s of the restart).
 
 ### Supervisor
 
