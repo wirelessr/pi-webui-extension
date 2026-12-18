@@ -110,8 +110,9 @@ export function removeLabelsFromName(name, labels) {
   const current = String(name ?? "").trim();
   const words = current.split(/\s+/).filter(Boolean);
   const isDropped = (t) => WHOLE_LABEL_RE.test(t) && drop.has(extractLabels(t)[0]);
-  // The whole word first: a repo may start with the punctuation that is cut around the core (`.github#3`).
-  const kept = words.filter((w) => !(isDropped(w) || isDropped(w.replace(/^[^\w#]+|[^\w#]+$/g, ""))));
+  // A word that is itself a label stands or falls as that label (`.github#3` is not `github#3`); only a
+  // word that is not one is judged by its core, without the punctuation around it.
+  const kept = words.filter((w) => !(WHOLE_LABEL_RE.test(w) ? isDropped(w) : isDropped(w.replace(/^[^\w#]+|[^\w#]+$/g, ""))));
   if (kept.length === words.length) return current;
   return kept.join(" ") || "worker";
 }

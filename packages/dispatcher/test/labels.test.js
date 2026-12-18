@@ -94,6 +94,7 @@ describe("removeLabelsFromName", () => {
     ["owner/repo form and PR URL normalize to the label", "see netSkope/service#9 and https://github.com/o/r/pull/5/ ok", ["service#9", "r#5"], "see and ok"],
     ["emptied name is worker", "ENG-1 ENG-2", ["ENG-1", "ENG-2"], "worker"],
     ["a repo that starts with punctuation", ".github#3 fix", [".github#3"], "fix"],
+    ["a different label with the same text after its leading dot stays", ".github#3 fix", ["github#3"], ".github#3 fix"],
     ["an empty name has nothing to remove", "", ["ENG-1"], ""],
     ["absent label: the name, trimmed and untouched", "  ENG-1   fix  ", ["ENG-2"], "ENG-1   fix"],
     ["a label that is only part of a longer word stays", "ENG-1/ENG-2 x", ["ENG-1"], "ENG-1/ENG-2 x"],
