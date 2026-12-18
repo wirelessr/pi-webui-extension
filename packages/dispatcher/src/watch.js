@@ -56,15 +56,14 @@ import {
   isAssistant,
   isAssistantText,
   isReportFrom,
-  isSelfCheckEntry,
   isTranscriptInterrupted,
   joinReplies,
   neverReachedNotice,
   SINCE_RE,
-  selfCheckScope,
+  selfCheckIndex,
+  selfCheckReplies,
   selfCheckState,
   timeoutNotice,
-  turnReplies,
   volunteeredReport,
 } from "./transcript.js";
 import { finishBatch, sameProcess } from "./watch-file.js";
@@ -316,6 +315,7 @@ export async function runWatcher(o) {
       ran,
       missing,
       lastRan,
+      scopeStart: earliest + 1,
       scope: entries.slice(earliest - start + 1),
       assistantAfter: after.some(isAssistant),
       interrupted: isTranscriptInterrupted(entries) || !after.some(isAssistantText),
@@ -346,14 +346,24 @@ export async function runWatcher(o) {
       if (now() - facts.readAt >= cfg.scgPollMs) facts = null; // re-read what the guard appended
       return null;
     };
-    if (scg === "checking" || scg === "awaiting-nudge") {
+    // "awaiting-nudge" with no `[self-check]` entry yet: the nudge was sent, its turn has not
+    // started. Once that entry is in the history and idle without a reply, the turn ended
+    // without text and there is nothing to wait for (selfCheckReplies falls back to the reply).
+    const awaiting = scg === "awaiting-nudge" && selfCheckIndex(f.scope) < 0;
+    if (scg === "checking" || awaiting) {
       if (now() - idleSince < cfg.scgWaitMs) return scgPaused();
     } else if (scg === "none" && now() - idleSince < cfg.settleMs + cfg.scgStartMs) {
       return scgPaused();
     }
-    const suppress = f.rep ? await reportSuppresses(f, frontId) : false;
+    // Judge on a fresh read: the cached facts may predate the banner that ends the window.
+    if (scg === "none" && cfg.scgStartMs > 0 && now() - facts.readAt >= cfg.pollMs) {
+      facts = null;
+      return null;
+    }
+    // A volunteered report is stale once the guard rewrote the reply it reported.
+    const suppress = f.rep && scg !== "corrected" ? await reportSuppresses(f, frontId) : false;
     if (suppress === "wait") return null;
-    return { ran: f.ran, missing: f.missing, scope: f.scope, interrupted: f.interrupted, suppress };
+    return { ran: f.ran, missing: f.missing, scope: f.scope, scopeStart: f.scopeStart, interrupted: f.interrupted, suppress };
   }
 
   for (;;) {
@@ -473,8 +483,8 @@ export async function runWatcher(o) {
   async function act(d, frontId, all) {
     let newLabels = [];
     if (d.ran.length) {
-      const corrected = d.scope.some(isSelfCheckEntry);
-      const replies = turnReplies(corrected ? selfCheckScope(d.scope) : d.scope);
+      const scgAt = selfCheckIndex(d.scope);
+      const { replies, kind } = selfCheckReplies(d.scope);
       const full = joinReplies(replies);
       lastReply = clipReply(full, cfg.replyMaxChars);
       const have = labelsInName(name);
@@ -493,8 +503,9 @@ export async function runWatcher(o) {
       const first = d.ran.reduce((a, t) => (mem.get(t.token).index < mem.get(a.token).index ? t : a));
       const cut = full.length > cfg.replyMaxChars && o.replyCmd && SINCE_RE.test(first.token);
       const reply = cut ? clipReply(full, cfg.replyMaxChars, true) : lastReply;
-      const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${first.token} --index ${mem.get(first.token).index} --turns ${replies.length}` : null;
-      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, selfCheck: corrected, watchToken }));
+      const scgArg = scgAt >= 0 ? ` --after ${d.scopeStart + scgAt}` : "";
+      const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${first.token} --index ${mem.get(first.token).index} --turns ${replies.length}${scgArg}` : null;
+      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, selfCheck: kind, watchToken }));
     }
     if (d.missing.length) await send(frontId, (watchToken) => neverReachedNotice({ workerId, tokens: d.missing.map((t) => t.token), watchToken }));
     return end(d.missing.length ? "never-reached" : d.suppress ? "deduped-report" : "notified", all);
