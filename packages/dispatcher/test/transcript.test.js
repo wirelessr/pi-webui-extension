@@ -15,7 +15,8 @@ import {
   lastJsonObject,
   neverReachedNotice,
   safeName,
-  selfCheckScope,
+  selfCheckIndex,
+  selfCheckReplies,
   selfCheckState,
   timeoutNotice,
   turnReplies,
@@ -258,8 +259,9 @@ describe("label harvesting", () => {
 
 describe("the worker's self-consistency-guard state", () => {
   const user = (token) => ({ role: "user", text: `task\n\n[dispatch-token ${token}]` });
-  const banner = (level, text) => ({ role: "system", banner: true, level, text });
+  const banner = (level, text, leafFor) => ({ role: "system", banner: true, level, text, leafFor });
   const guard = { role: "user", text: "[self-check] 這是自動檢查器的提示\n1. 「all tests pass」：檢查器..." };
+  const waitNudge = { role: "user", text: "[self-check] Automatic check, may be wrong. ... Do not rewrite the previous reply." };
   test("isSelfCheckEntry: a user entry starting with the marker", () => {
     assert.equal(isSelfCheckEntry(guard), true);
     assert.equal(isSelfCheckEntry({ role: "user", text: "  [self-check] x" }), true);
@@ -279,17 +281,40 @@ describe("the worker's self-consistency-guard state", () => {
     assert.equal(selfCheckState([user("T1"), say("x"), banner("yellow", "verified, doubt not provable (not nudged)")]), "done");
     assert.equal(selfCheckState([user("T1"), say("wrong"), banner("grey", "checking"), banner("red", "contradiction found, nudge sent: a"), guard, say("right")]), "corrected");
   });
-  test("selfCheckScope: entries after the last [self-check] nudge, unchanged otherwise", () => {
+  test("selfCheckState: a banner of another reply (leafFor) does not speak for this one", () => {
+    const wrong = { ...say("new reply"), id: "r2" };
+    const held = banner("yellow", "verified, no unsupported or contradicted sentence found", "r1");
+    assert.equal(selfCheckState([user("T1"), { ...say("old"), id: "r1" }, wrong, held]), "none");
+    assert.equal(selfCheckState([user("T1"), wrong, banner("grey", "checking", "r2")]), "checking");
+    assert.equal(selfCheckState([user("T1"), wrong, banner("grey", "checking", null)]), "checking");
+    assert.equal(selfCheckState([user("T1"), wrong, banner("grey", "checking")]), "checking");
+    assert.equal(selfCheckState([user("T1"), say("x"), { ...banner("grey", "checking", "r1") }]), "checking"); // no ids in this history: positional
+  });
+  test("selfCheckReplies: a rewrite nudge replaces only the turn it judged", () => {
     const xs = [user("T1"), say("wrong"), guard, say("right")];
-    assert.deepEqual(selfCheckScope(xs), [say("right")]);
-    const plain = [user("T1"), say("x")];
-    assert.equal(selfCheckScope(plain), plain);
-    assert.deepEqual(selfCheckScope([]), []);
-    assert.deepEqual(selfCheckScope([user("T1"), say("a"), guard, say("b"), guard, say("c")]), [say("c")]);
+    assert.deepEqual(selfCheckReplies(xs), { replies: ["right"], kind: "replaced" });
+    const batch = [user("T1"), say("A"), user("T2"), say("B"), guard, say("B-fixed")];
+    assert.deepEqual(selfCheckReplies(batch), { replies: ["A", "B-fixed"], kind: "replaced" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("a"), guard, say("b"), guard, say("c")]), { replies: ["a", "c"], kind: "replaced" });
+  });
+  test("selfCheckReplies: a wait nudge keeps the reply and appends the follow-up; no nudge or no text is plain", () => {
+    assert.deepEqual(selfCheckReplies([user("T1"), say("waiting"), waitNudge, say("scheduled")]), { replies: ["waiting", "scheduled"], kind: "followed-up" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("plain")]), { replies: ["plain"], kind: "none" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("only"), guard]), { replies: ["only"], kind: "none" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("only")], 0), { replies: ["only"], kind: "none" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("wrong"), guard, say("right")], 2), { replies: ["right"], kind: "replaced" });
+    assert.deepEqual(selfCheckReplies([], undefined), { replies: [], kind: "none" });
+  });
+  test("selfCheckIndex finds the last [self-check] entry or -1", () => {
+    assert.equal(selfCheckIndex([user("T1"), say("x")]), -1);
+    assert.equal(selfCheckIndex([user("T1"), guard, say("a"), guard, say("b")]), 3);
+    assert.equal(selfCheckIndex(undefined), -1);
   });
   test("idleNotice: the self-check note sits outside the fence, before it", () => {
-    const n = idleNotice({ workerId: "w", name: "ENG-1 x", interrupted: false, reply: "right", selfCheck: true, watchToken: "WT" });
-    assert.equal(n, "[dispatcher idle] worker w (labels: ENG-1) finished its turn.\nits self-check corrected the reply: the earlier text was replaced, the corrected reply follows.\n" + FENCE_OPEN + "\nname: ENG-1 x\nright\n" + FENCE_CLOSE + "\n[watch-token WT]");
-    assert.ok(!idleNotice({ workerId: "w", name: "x", interrupted: false, reply: "r", watchToken: "WT" }).includes("self-check"));
+    const base = { workerId: "w", name: "ENG-1 x", interrupted: false, reply: "right", watchToken: "WT" };
+    const n = idleNotice({ ...base, selfCheck: "replaced" });
+    assert.equal(n, "[dispatcher idle] worker w (labels: ENG-1) finished its turn.\nits self-check rewrote the reply: the earlier wording was replaced, the rewritten reply follows.\n" + FENCE_OPEN + "\nname: ENG-1 x\nright\n" + FENCE_CLOSE + "\n[watch-token WT]");
+    assert.match(idleNotice({ ...base, selfCheck: "followed-up" }), /its self-check added a follow-up: the reply text was kept, the follow-up follows it\./);
+    assert.ok(!idleNotice({ ...base, selfCheck: "none" }).includes("self-check"));
   });
 });

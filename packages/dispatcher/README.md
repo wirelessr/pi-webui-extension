@@ -40,7 +40,7 @@ node bin/dispatch.js init-front [--cwd DIR] [--no-bootstrap] [--no-kept-bootstra
 node bin/dispatch.js send [--labels A,B] [--session ID] [--cwd DIR] [--title T] [--no-preamble] [--no-watch] (--message TEXT | --message-file F)
 node bin/dispatch.js ls [--label A,B]
 node bin/dispatch.js label --session ID [--add A,B] [--remove C] [--force]
-node bin/dispatch.js reply --session ID --since TOKEN [--index N] [--turns N]
+node bin/dispatch.js reply --session ID --since TOKEN [--index N] [--turns N] [--after N]
 node bin/dispatch.js report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
 ```
 
@@ -213,7 +213,7 @@ token is not in the active branch any more, for example after tree navigation),
 --session` reopens it, but it also sends a message). Known limit: after a branch
 change that still contains the token entry, or when the worker went on with more
 work in the same turn (an automatic retry), the first N replies can differ from the
-notice's. The `[dispatcher ended]` notice is not changed (tail only). Delivery is `deliver()` with
+notice's. The `[dispatcher ended]` notice is not changed (tail only). The watcher also waits out the worker's self-consistency-guard check (`scg-status` banners in the history, `[self-check]` nudge turns): a `none` state waits `PI_DISPATCHER_WATCH_SCG_START_MS` after the settle for a `checking` banner, `checking` and a sent nudge wait for the conclusion (bounded by `PI_DISPATCHER_WATCH_SCG_WAIT_MS`), and the notice then carries `selfCheckReplies`'s reading: a rewrite nudge replaces the turn it judged, a wait nudge keeps it and appends the follow-up. The `full reply:` command names the `[self-check]` index it read (`--after`), so `reply` applies the same rule and never picks up a later nudge. Delivery is `deliver()` with
 the 10 s busy cap, then the usual confirmer hand-off to a busy front. PR labels
 from successful `gh pr create` tool results (joined by `toolCallId`) are added to
 the worker's name and listed as `new labels`. A report the worker volunteered after
@@ -369,6 +369,8 @@ meanwhile cannot respawn the same id.
 | `PI_DISPATCHER_WATCH_START_GRACE_MS` | `10000` | an unclaimed watch file is stale after this |
 | `PI_DISPATCHER_WATCH_HISTORY_MAX` | `4000` | history page read from a token's index; backwards-scan bound |
 | `PI_DISPATCHER_WATCH_REPLY_MAX_CHARS` | `3000` | reply text in an idle notice; a longer reply keeps its head and tail and the notice names the `reply` command for the whole text |
+| `PI_DISPATCHER_WATCH_SCG_START_MS` | `15000` | the self-consistency-guard start window after the settle: the notice waits this long for a `scg-status` banner; `0` turns the wait off |
+| `PI_DISPATCHER_WATCH_SCG_WAIT_MS` | `240000` | cap on waiting for a `checking` guard check (or a sent nudge turn) to conclude |
 | `PI_DISPATCHER_WATCH_FRONT_GONE_MS` | `90000` (= `DELIVER_DEADLINE_MS`) | the watcher gives up silently when its front is absent this long; also bounds its notice deliveries |
 | `PI_DISPATCHER_SUPERVISE` | (on) | `0` disables the daemon's front supervisor |
 | `PI_DISPATCHER_SUPERVISE_POLL_MS` | `20000` | supervisor tick interval; 1000 to 3600000, anything else (not an integer, 0, negative, out of range) is the default, as for the next three |

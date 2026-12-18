@@ -469,7 +469,7 @@ describe("dedupe with a volunteered report (judged from the worker's history)", 
 
 describe("waiting for the worker's self-consistency-guard", () => {
   const guard = (claim = "wrong claim") => ({ role: "user", text: `[self-check] 這是自動檢查器的提示\n1. 「${claim}」：檢查器判為無根據` });
-  const banner = (level, text) => ({ role: "system", banner: true, level, text });
+  const banner = (level, text, leafFor) => ({ role: "system", banner: true, level, text, leafFor });
   /** Push `push(history)` once the fake clock reaches `at`, then make the worker busy until `until`. */
   const at = (s, when, fn) => {
     const prev = s.onStatus;
@@ -500,7 +500,7 @@ describe("waiting for the worker's self-consistency-guard", () => {
     const [n] = notices();
     assert.ok(n.includes("\nCORRECTED-REPLY\n"), n);
     assert.ok(!n.includes("WRONG-CLAIM"), n);
-    assert.match(n, /its self-check corrected the reply/);
+    assert.match(n, /its self-check rewrote the reply/);
     assert.ok(steers()[0].at >= when.at + 5000, String(steers()[0].at - t0));
   });
 
@@ -553,6 +553,48 @@ describe("waiting for the worker's self-consistency-guard", () => {
     assert.match(notices()[0], /verified reply/);
     assert.ok(!notices()[0].includes("self-check"));
     assert.ok(steers()[0].at < t0 + 15000, String(steers()[0].at - t0));
+  });
+
+  test("a wait nudge keeps the reply and appends the follow-up; the notice says so", async () => {
+    set(15000, 240000);
+    const waitNudge = { role: "user", text: "[self-check] Automatic check, may be wrong. ... Do not rewrite the previous reply." };
+    const w = e.hub.add("w", { history: [user("T1"), say("I will wait for CI")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "promised to wait, no wake-me: nudge sent"), waitNudge);
+      s.busy = true;
+    });
+    at(w, { at: t0 + 40000, done: false }, (s) => {
+      s.history.push(say("Scheduled wake_me."));
+      s.busy = false;
+    });
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    const [n] = notices();
+    assert.ok(n.includes("I will wait for CI\n\nScheduled wake_me."), n);
+    assert.match(n, /its self-check added a follow-up/);
+  });
+
+  test("a banner judged on an earlier reply (leafFor) is not this turn's banner", async () => {
+    set(15000, 240000);
+    e.hub.add("w", {
+      history: [user("T1"), { ...say("old"), id: "r1" }, { ...say("NEW-REPLY"), id: "r2" }, banner("yellow", "verified, no unsupported or contradicted sentence found", "r1")],
+    });
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /NEW-REPLY/);
+    // Treated as no evidence: the start window was paid (idle + settle + start window).
+    assert.ok(steers()[0].at >= t0 + 20000, String(steers()[0].at - t0));
+  });
+
+  test("a nudge turn that ended without text is not waited out to the cap", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { history: [user("T1"), say("original"), guard()] });
+    busyUntil(w, t0 + 4000);
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.match(notices()[0], /original/);
+    assert.ok(!notices()[0].includes("self-check"));
+    assert.ok(steers()[0].at < t0 + 4000 + 60000 + 4000, String(steers()[0].at - t0));
   });
 
   test("the full reply command replays only the corrected reply, same as the notice", async () => {

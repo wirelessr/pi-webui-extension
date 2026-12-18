@@ -8,7 +8,7 @@
  * untrusted-data fence as a notice, with a fresh token.
  */
 
-import { carriesToken, escapeFence, fenceClose, fenceOpen, isSelfCheckEntry, joinReplies, selfCheckScope, turnReplies } from "./transcript.js";
+import { carriesToken, escapeFence, fenceClose, fenceOpen, joinReplies, selfCheckReplies } from "./transcript.js";
 import { readFrom, scanBack } from "./watch.js";
 
 /**
@@ -35,12 +35,15 @@ async function locate({ client, historyMax }, session, since, hint) {
  * @param {object} deps — client, historyMax, newToken()
  * @returns {Promise<{exitCode: number, out: object}>} out.raw is the text to print as is
  */
-export async function runReply({ session, since, index: hint, turns }, deps) {
+export async function runReply({ session, since, index: hint, turns, after }, deps) {
   const found = await locate(deps, session, since, hint);
   if (!found) return { exitCode: 1, out: { error: "token_not_found", sessionId: session, since } };
   const scope = found.entries.slice(found.index - found.start + 1);
-  // Same scope as the idle notice: after a `[self-check]` nudge only the corrected reply counts.
-  const replies = turnReplies(scope.some(isSelfCheckEntry) ? selfCheckScope(scope) : scope).slice(0, turns);
+  // Same reading as the idle notice: the `--after` index the notice named is the
+  // `[self-check]` entry it read from; only when that entry is still there and is
+  // one does the nudge rule apply (no later nudge in the history is picked up).
+  const at = Number.isInteger(after) && after >= found.index + 1 ? after - (found.index + 1) : -1;
+  const replies = selfCheckReplies(scope, at < scope.length ? at : -1).replies.slice(0, turns);
   if (!replies.length) return { exitCode: 1, out: { error: "no_reply", sessionId: session, since } };
   const token = deps.newToken();
   return { exitCode: 0, out: { raw: [fenceOpen(token), escapeFence(joinReplies(replies)), fenceClose(token)].join("\n") } };

@@ -104,6 +104,7 @@ export function parseHistoryEntry(obj) {
         text: obj.data.label ?? "",
         claim: obj.data.claim,
         quote: obj.data.quote,
+        leafFor: obj.data.leaf_for ?? null,
       };
     }
     return null;

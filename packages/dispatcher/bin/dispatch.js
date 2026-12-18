@@ -11,7 +11,7 @@
  *        --no-preamble says nothing about watching)
  *   ls [--label A,B]
  *   label --session ID [--add A,B] [--remove C] [--force]   (rename a live worker's labels; delivers no message)
- *   reply --session ID --since TOKEN [--index N] [--turns N]   (the full reply an idle notice cut; prints the text, fenced)
+ *   reply --session ID --since TOKEN [--index N] [--turns N] [--after N]   (the full reply an idle notice cut; prints the text, fenced)
  *   report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
  *   _confirm <token> <handoff-file>     (internal: the detached confirmer)
  *   _watch <workerId>                   (internal: the detached worker watcher, watch/<workerId>.json)
@@ -73,7 +73,7 @@ const OPTIONS = {
   },
   ls: { label: { type: "string" } },
   label: { session: { type: "string" }, add: { type: "string" }, remove: { type: "string" }, force: { type: "boolean" } },
-  reply: { session: { type: "string" }, since: { type: "string" }, index: { type: "string" }, turns: { type: "string" } },
+  reply: { session: { type: "string" }, since: { type: "string" }, index: { type: "string" }, turns: { type: "string" }, after: { type: "string" } },
   report: { "needs-you": { type: "string" }, label: { type: "string" }, summary: { type: "string" }, "summary-file": { type: "string" } },
 };
 
@@ -345,8 +345,9 @@ async function dispatch(cmd, rest, deps) {
     if (!values.session || !SESSION_ID_RE.test(values.session)) throw new UsageError("reply needs --session <session id>");
     if (!values.since || !SINCE_RE.test(values.since)) throw new UsageError("reply needs --since <dispatch token>");
     if (values.turns !== undefined && !/^[1-9]\d*$/.test(values.turns)) throw new UsageError(`not a positive integer: --turns ${values.turns}`);
+    if (values.after !== undefined && !/^\d+$/.test(values.after)) throw new UsageError(`not a non-negative integer: --after ${values.after}`);
     if (values.index !== undefined && !/^\d+$/.test(values.index)) throw new UsageError(`not a non-negative integer: --index ${values.index}`);
-    return runReply({ session: values.session, since: values.since, index: values.index === undefined ? undefined : Number(values.index), turns: values.turns === undefined ? Infinity : Number(values.turns) }, { client: deps.client, historyMax: deps.config.watchHistoryMax, newToken: deps.newToken });
+    return runReply({ session: values.session, since: values.since, index: values.index === undefined ? undefined : Number(values.index), turns: values.turns === undefined ? Infinity : Number(values.turns), after: values.after === undefined ? undefined : Number(values.after) }, { client: deps.client, historyMax: deps.config.watchHistoryMax, newToken: deps.newToken });
   }
   if (cmd === "send") {
     if ((values.message === undefined) === (values["message-file"] === undefined)) throw new UsageError("send needs exactly one of --message or --message-file");
