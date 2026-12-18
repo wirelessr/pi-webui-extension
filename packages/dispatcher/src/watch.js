@@ -201,7 +201,7 @@ export async function runWatcher(o) {
   let lastListAt = null;
   let lastReply = "";
   let facts = null; // {sig, f}: the history read of the current idle spell
-  let silentConfirmed = -1; // index of the `[self-check]` entry already confirmed on a fresh read
+  let silentConfirmed = -1; // absolute index of the `[self-check]` entry already confirmed on a fresh read
 
   const done = (reason) => () => ({ endedAt: now(), reason, tokens: [...handledAll], notices: [...notices] });
   /** The exit decision under the lock, retried while the lock cannot be had; then the done record is written without it. */
@@ -232,6 +232,7 @@ export async function runWatcher(o) {
     frontGoneMs = 0;
     absentStreak = false;
     facts = null;
+    silentConfirmed = -1;
     return null;
   };
   /** Deliver one notice (`build(watchToken)`); the done record lists those delivered or queued. */
@@ -355,9 +356,10 @@ export async function runWatcher(o) {
     // "silent": the last `[self-check]` entry is in the current turn (no later user entry) and has no reply yet.
     const scgAt = selfCheckIndex(f.scope);
     const silent = scg === "awaiting-nudge" && scgAt >= 0 && !f.scope.slice(scgAt + 1).some((e) => e?.role === "user" && !isSelfCheckEntry(e));
+    const silentAbs = f.scopeStart + scgAt; // absolute, so a later batch's index cannot collide
     if (!silent) silentConfirmed = -1;
-    if (silent && silentConfirmed !== scgAt) {
-      silentConfirmed = scgAt;
+    if (silent && silentConfirmed !== silentAbs) {
+      silentConfirmed = silentAbs;
       facts = null; // confirm on a fresh read: the nudge turn may be starting
       return null;
     }
@@ -465,6 +467,7 @@ export async function runWatcher(o) {
       if (busy) {
         idleSince = null;
         facts = null;
+        silentConfirmed = -1;
         for (const t of pending) mem.get(t.token).busySeen = true;
       } else idleSince ??= now();
       if (pending.some((t) => mem.get(t.token).index === null)) {

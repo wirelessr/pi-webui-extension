@@ -597,7 +597,7 @@ describe("waiting for the worker's self-consistency-guard", () => {
     assert.ok(steers()[0].at < t0 + 4000 + 60000 + 4000, String(steers()[0].at - t0));
   });
 
-  test("a report sent in the rewrite turn (after the nudge) is not deduped: the front gets the report and the idle notice; one before the nudge is dropped", async () => {
+  test("a report in the rewrite turn (after the nudge) is deduped; one before the nudge is not (the nudge means the worker went on)", async () => {
     const RT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const CMD = `PI_HUB_URL='http://127.0.0.1:1' PI_DISPATCHER_HOME='${e.home}' node '/repo/packages/dispatcher/bin/dispatch.js' report --summary "fixed"`;
     const json = JSON.stringify({ action: "reported", frontId: "front", name: "ENG-9 x", delivered: "confirmed", confirmed: true, attempts: 1, token: RT });
@@ -633,17 +633,29 @@ describe("waiting for the worker's self-consistency-guard", () => {
     assert.ok(notices().some((n) => n.includes("FIXED")), JSON.stringify(notices()));
   });
 
-  test("a silent guard turn confirmed on a fresh read: a reply written before the next poll turns the state corrected", async () => {
+  test("a silent guard turn confirmed on a fresh read: a reply written after the first evaluation (never busy) turns the state corrected", async () => {
     set(0, 240000);
     const w = e.hub.add("w", { history: [user("T1"), say("WRONG"), guard()] });
-    at(w, { at: e.clock.t + 3000, done: false }, (s) => {
-      s.history.push(say("RIGHT")); // reply lands, the worker never shows busy
-    });
+    // First evaluation is at t0+6000 (settle 5000): the reply lands after it, before the confirming poll.
+    at(w, { at: t0 + 7000, done: false }, (s) => s.history.push(say("RIGHT")));
     seed([tok("T1", { index: 0 })]);
     await watch();
     const [n] = notices();
     assert.ok(n.includes("RIGHT") && !n.includes("WRONG"), n);
     assert.match(n, /its self-check rewrote the reply/);
+    assert.ok(steers()[0].at >= t0 + 7000, String(steers()[0].at - t0));
+  });
+
+  test("an older [self-check] plus a newer turn whose own check is pending is not judged silent", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", {
+      history: [user("T1"), say("WRONG"), guard(), user("more"), say("X2"), banner("red", "claim without support, nudge sent: X2")],
+    });
+    at(w, { at: t0 + 30000, done: false }, (s) => s.history.push(guard("X2"), say("FIXED2")));
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    assert.ok(notices()[0].includes("FIXED2"), notices()[0]);
+    assert.ok(steers()[0].at >= t0 + 30000, String(steers()[0].at - t0));
   });
 
   test("the full reply command replays only the corrected reply, same as the notice", async () => {
