@@ -134,7 +134,16 @@ function createStubBridge() {
       return sendJson(res, { busy: s.busy, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
     }
     if (path === "/api/history") return sendJson(res, { history: s.history });
-    if (path === "/api/commands") return sendJson(res, { commands: [{ name: "turbo", source: "prompt" }, { name: "skill:wiki", source: "skill" }, { name: "skill:code-review", source: "skill" }] });
+    if (path === "/api/commands")
+      return sendJson(res, {
+        commands: [
+          { name: "turbo", source: "prompt" },
+          { name: "skill:wiki", source: "skill" },
+          { name: "skill:code-review", source: "skill" },
+          { name: "compact", source: "builtin", executable: true },
+          { name: "model", source: "builtin", executable: false },
+        ],
+      });
     if (path === "/api/steer") {
       s.steers.push(await readBody(req));
       return sendJson(res, { ok: true });
@@ -336,6 +345,51 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
     tg.say("/wiki");
     await until(() => tg.messages(mark).some((m) => m.params.text.includes("ok")), "reply to /wiki");
     assert.deepEqual(bridge.prompts.at(-1), { message: "/skill:wiki" });
+  });
+
+  test("/compact is forwarded to the session when idle", async () => {
+    bridge.script = async (emit) => {
+      emit({ type: "done", text: "compacted summary", toolCalls: [], compact: true, tokensBefore: 50000 });
+    };
+    const mark = tg.mark();
+    tg.say("/compact");
+    await until(() => tg.messages(mark).some((m) => m.params.text.includes("compacted summary")), "compact reply");
+    assert.deepEqual(bridge.prompts.at(-1), { message: "/compact" });
+  });
+
+  test("/compact with instructions forwards them", async () => {
+    bridge.script = async (emit) => {
+      emit({ type: "done", text: "compacted with focus", toolCalls: [], compact: true, tokensBefore: 1000 });
+    };
+    const mark = tg.mark();
+    tg.say("/compact focus on the API changes");
+    await until(() => tg.messages(mark).some((m) => m.params.text.includes("compacted with focus")), "compact reply");
+    assert.deepEqual(bridge.prompts.at(-1), { message: "/compact focus on the API changes" });
+  });
+
+  test("/compact is refused while busy and never steered", async () => {
+    bridge.busy = true;
+    const prompts = bridge.prompts.length;
+    const steers = bridge.steers.length;
+    const mark = tg.mark();
+    tg.say("/compact");
+    const m = await until(() => tg.messages(mark)[0], "busy refusal");
+    assert.match(m.params.text, /\/compact not sent: session is busy/);
+    assert.equal(bridge.prompts.length, prompts);
+    assert.equal(bridge.steers.length, steers);
+    bridge.busy = false;
+  });
+
+  test("a non-executable builtin keeps the unknown-command reply", async () => {
+    bridge.script = async (emit) => {
+      emit({ type: "done", text: "ok" });
+    };
+    const prompts = bridge.prompts.length;
+    const mark = tg.mark();
+    tg.say("/model");
+    const m = await until(() => tg.messages(mark)[0], "unknown reply");
+    assert.match(m.params.text, /Unknown command \/model/);
+    assert.equal(bridge.prompts.length, prompts);
   });
 
   test("an unknown /command is rejected and not sent to the session, even when busy", async () => {
