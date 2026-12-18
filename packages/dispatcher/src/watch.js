@@ -56,6 +56,7 @@ import {
   isAssistant,
   isAssistantText,
   isReportFrom,
+  isSelfCheckEntry,
   isTranscriptInterrupted,
   joinReplies,
   neverReachedNotice,
@@ -200,7 +201,7 @@ export async function runWatcher(o) {
   let lastListAt = null;
   let lastReply = "";
   let facts = null; // {sig, f}: the history read of the current idle spell
-  let silentConfirmed = false; // a `[self-check]` turn with no reply was seen once; the next poll decides
+  let silentConfirmed = -1; // index of the `[self-check]` entry already confirmed on a fresh read
 
   const done = (reason) => () => ({ endedAt: now(), reason, tokens: [...handledAll], notices: [...notices] });
   /** The exit decision under the lock, retried while the lock cannot be had; then the done record is written without it. */
@@ -351,10 +352,12 @@ export async function runWatcher(o) {
     // started. With the entry present and no reply, the turn may be starting (the busy reading
     // came first) or may have ended without text: confirm on the next poll, then there is
     // nothing to wait for (selfCheckReplies falls back to the reply).
-    const silent = scg === "awaiting-nudge" && selfCheckIndex(f.scope) >= 0;
-    if (!silent) silentConfirmed = false;
-    if (silent && !silentConfirmed) {
-      silentConfirmed = true;
+    // "silent": the last `[self-check]` entry is in the current turn (no later user entry) and has no reply yet.
+    const scgAt = selfCheckIndex(f.scope);
+    const silent = scg === "awaiting-nudge" && scgAt >= 0 && !f.scope.slice(scgAt + 1).some((e) => e?.role === "user" && !isSelfCheckEntry(e));
+    if (!silent) silentConfirmed = -1;
+    if (silent && silentConfirmed !== scgAt) {
+      silentConfirmed = scgAt;
       facts = null; // confirm on a fresh read: the nudge turn may be starting
       return null;
     }
@@ -368,9 +371,9 @@ export async function runWatcher(o) {
       facts = null;
       return null;
     }
-    // A volunteered report is stale once the guard replaced the reply it reported
-    // (a wait or steered follow-up keeps that reply, so the report still stands).
-    const suppress = f.rep && selfCheckReplies(f.scope).kind !== "replaced" ? await reportSuppresses(f, frontId) : false;
+    // A report volunteered before a nudge is already excluded by volunteeredReport
+    // (a later user entry, the `[self-check]` nudge, means the worker went on).
+    const suppress = f.rep ? await reportSuppresses(f, frontId) : false;
     if (suppress === "wait") return null;
     return { ran: f.ran, missing: f.missing, scope: f.scope, scopeStart: f.scopeStart, interrupted: f.interrupted, suppress };
   }

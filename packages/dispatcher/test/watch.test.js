@@ -597,6 +597,55 @@ describe("waiting for the worker's self-consistency-guard", () => {
     assert.ok(steers()[0].at < t0 + 4000 + 60000 + 4000, String(steers()[0].at - t0));
   });
 
+  test("a report sent in the rewrite turn (after the nudge) is not deduped: the front gets the report and the idle notice; one before the nudge is dropped", async () => {
+    const RT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const CMD = `PI_HUB_URL='http://127.0.0.1:1' PI_DISPATCHER_HOME='${e.home}' node '/repo/packages/dispatcher/bin/dispatch.js' report --summary "fixed"`;
+    const json = JSON.stringify({ action: "reported", frontId: "front", name: "ENG-9 x", delivered: "confirmed", confirmed: true, attempts: 1, token: RT });
+    const frontGot = () =>
+      e.front.history.push({
+        role: "user",
+        timestamp: new Date(e.clock.t + 1).toISOString(),
+        text: `[dispatcher report] worker w "ENG-9 x" (labels: ENG-9) reports:\nfixed\n\n[dispatch-token ${RT}]`,
+      });
+    set(0, 240000);
+    // report in the rewrite turn: reportRefreshed -> D2 (dedupe the idle notice, the report is current)
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), say("WRONG")] });
+    const w = e.hub.sessions.get("w");
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: X / real"), guard(), call("r1", CMD), result("r1", json), say("FIXED"));
+      frontGot();
+    });
+    seed([tok("T1", { index: 0 })]);
+    const r = await watch();
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 1); // only the worker's report reached the front, no second notice
+    rmDone();
+
+    // report before the nudge: volunteeredReport sees the later [self-check] user entry -> notified (not deduped)
+    e.hub.sessions.delete("w");
+    store.write("w", { workerId: "w", frontId: "front", watcherPid: null, watcherLstart: null, createdAt: e.clock.t, maxAt: e.clock.t + 21600000, sinceTokens: [tok("T1", { index: 0 })] });
+    const w2 = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), call("r1", CMD), result("r1", json), say("WRONG")] });
+    at(w2, { at: e.clock.t + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: X / real"), guard(), say("FIXED"));
+    });
+    const r2 = await watch();
+    assert.equal(r2.out.reason, "notified");
+    assert.ok(notices().some((n) => n.includes("FIXED")), JSON.stringify(notices()));
+  });
+
+  test("a silent guard turn confirmed on a fresh read: a reply written before the next poll turns the state corrected", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { history: [user("T1"), say("WRONG"), guard()] });
+    at(w, { at: e.clock.t + 3000, done: false }, (s) => {
+      s.history.push(say("RIGHT")); // reply lands, the worker never shows busy
+    });
+    seed([tok("T1", { index: 0 })]);
+    await watch();
+    const [n] = notices();
+    assert.ok(n.includes("RIGHT") && !n.includes("WRONG"), n);
+    assert.match(n, /its self-check rewrote the reply/);
+  });
+
   test("the full reply command replays only the corrected reply, same as the notice", async () => {
     set(0, 240000);
     const long = "C".repeat(4000);
