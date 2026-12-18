@@ -3124,6 +3124,7 @@ async function e15() {
 // E16_STEPS=S1,S5 runs a subset (S4 and S6 need S2).
 
 const E16_STEPS = (process.env.E16_STEPS || "S1,S2,S3,S4,S5,S6,S7").split(",").map((x) => x.trim());
+const E16_CAP = 3000; // PI_DISPATCHER_WATCH_REPLY_MAX_CHARS default (not set in the shadow env)
 const SENTENCE = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
 const lastText = (entries) => entries.filter((e) => e.role === "assistant" && e.text).map((e) => e.text).at(-1) ?? "";
 /** A request for a long no-tool reply with START / MID / END markers at known lines. */
