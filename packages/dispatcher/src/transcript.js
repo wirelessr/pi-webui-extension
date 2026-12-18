@@ -78,10 +78,8 @@ export function selfCheckState(entries) {
   });
   if (at >= 0) {
     const end = nudgeTurnEnd(xs, at);
-    if (!xs.slice(at + 1, end).some(isAssistantText)) return "awaiting-nudge";
-    if (end === xs.length) return "corrected";
-    // A newer user turn followed the nudge turn: that turn's own state is what matters.
-    at = -1;
+    // A newer user turn after the nudge turn is what matters now; its own banners speak for it.
+    if (end === xs.length) return xs.slice(at + 1).some(isAssistantText) ? "corrected" : "awaiting-nudge";
   }
   const turnIds = new Set();
   for (const e of xs.slice(turnStart)) if (e?.id && !isScgBanner(e)) turnIds.add(e.id);
@@ -109,15 +107,17 @@ export function selfCheckReplies(entries, at) {
   if (at === undefined) at = selfCheckIndex(xs);
   if (at === undefined || at < 0 || !isSelfCheckEntry(xs[at])) return { replies: turnReplies(xs), kind: "none" };
   const before = xs.slice(0, at);
-  const afterReplies = turnReplies(xs.slice(at + 1, nudgeTurnEnd(xs, at)));
+  const end = nudgeTurnEnd(xs, at);
+  const afterReplies = turnReplies(xs.slice(at + 1, end));
   if (!afterReplies.length) return { replies: turnReplies(xs), kind: "none" };
+  const later = turnReplies(xs.slice(end)); // turns after the nudge turn are shown as they are
   const text = String(xs[at].text ?? "");
-  if (WAIT_NUDGE_RE.test(text) || STEERED_NUDGE_RE.test(text)) return { replies: [...turnReplies(before), ...afterReplies], kind: "followed-up" };
+  if (WAIT_NUDGE_RE.test(text) || STEERED_NUDGE_RE.test(text)) return { replies: [...turnReplies(before), ...afterReplies, ...later], kind: "followed-up" };
   let lastUser = -1;
   before.forEach((e, i) => {
     if (e?.role === "user") lastUser = i;
   });
-  return { replies: [...turnReplies(before.slice(0, Math.max(0, lastUser))), ...afterReplies], kind: "replaced" };
+  return { replies: [...turnReplies(before.slice(0, Math.max(0, lastUser))), ...afterReplies, ...later], kind: "replaced" };
 }
 
 /** The index of the last `[self-check]` entry in `entries`, or -1. */

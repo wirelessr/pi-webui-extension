@@ -200,6 +200,7 @@ export async function runWatcher(o) {
   let lastListAt = null;
   let lastReply = "";
   let facts = null; // {sig, f}: the history read of the current idle spell
+  let silentConfirmed = false; // a `[self-check]` turn with no reply was seen once; the next poll decides
 
   const done = (reason) => () => ({ endedAt: now(), reason, tokens: [...handledAll], notices: [...notices] });
   /** The exit decision under the lock, retried while the lock cannot be had; then the done record is written without it. */
@@ -351,8 +352,10 @@ export async function runWatcher(o) {
     // came first) or may have ended without text: confirm on the next poll, then there is
     // nothing to wait for (selfCheckReplies falls back to the reply).
     const silent = scg === "awaiting-nudge" && selfCheckIndex(f.scope) >= 0;
-    if (silent && !facts.silent) {
-      facts.silent = true;
+    if (!silent) silentConfirmed = false;
+    if (silent && !silentConfirmed) {
+      silentConfirmed = true;
+      facts = null; // confirm on a fresh read: the nudge turn may be starting
       return null;
     }
     if (scg === "checking" || (scg === "awaiting-nudge" && !silent)) {
@@ -365,8 +368,9 @@ export async function runWatcher(o) {
       facts = null;
       return null;
     }
-    // A volunteered report is stale once the guard rewrote the reply it reported.
-    const suppress = f.rep && scg !== "corrected" ? await reportSuppresses(f, frontId) : false;
+    // A volunteered report is stale once the guard replaced the reply it reported
+    // (a wait or steered follow-up keeps that reply, so the report still stands).
+    const suppress = f.rep && selfCheckReplies(f.scope).kind !== "replaced" ? await reportSuppresses(f, frontId) : false;
     if (suppress === "wait") return null;
     return { ran: f.ran, missing: f.missing, scope: f.scope, scopeStart: f.scopeStart, interrupted: f.interrupted, suppress };
   }
