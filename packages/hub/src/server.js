@@ -435,7 +435,7 @@ const server = createServer(async (req, res) => {
     const env = sessionEnv(body.env);
     if (env === false) {
       res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "env must be an object of string values" }));
+      res.end(JSON.stringify({ error: "env must be an object of string values, without reserved PI_BRIDGE_DIR/PI_HTTP_* keys" }));
       return;
     }
     try {
@@ -459,7 +459,7 @@ const server = createServer(async (req, res) => {
     const env = sessionEnv(body.env);
     if (env === false) {
       res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "env must be an object of string values" }));
+      res.end(JSON.stringify({ error: "env must be an object of string values, without reserved PI_BRIDGE_DIR/PI_HTTP_* keys" }));
       return;
     }
     try {

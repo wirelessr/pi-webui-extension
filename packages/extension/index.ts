@@ -18,7 +18,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { buildOpenSessionCommand, buildSpawnCommand, findSessionCwd, sessionShellArgv, stripSessionEnv } from "@wirelessr/pi-webui-components/session-spawn.js";
+import { buildOpenSessionCommand, buildSpawnCommand, findSessionCwd, SPAWN_ENV_MARKER, sessionShellArgv, stripSessionEnv } from "@wirelessr/pi-webui-components/session-spawn.js";
 import { createBridgeApp } from "./bridge-app.js";
 import * as helpers from "./helpers.js";
 import { createRetitleTracker, generateRetitle, generateSessionName, placeholderName, resolveAutoNameConfig } from "./name-generator.js";
@@ -826,6 +826,9 @@ export default function (pi: ExtensionAPI) {
 						cwd: process.cwd(),
 						pid: shellPid,
 						piPid: process.pid,
+						// keys of a per-session spawn env (PI_SESSION_SPAWN_ENV): recoverStaleSessions leaves
+						// such a session for its owner (the dispatcher's init-front) to reopen with that env
+						spawnEnv: process.env[SPAWN_ENV_MARKER] || null,
 						startedAt: Date.now(),
 					},
 					null,

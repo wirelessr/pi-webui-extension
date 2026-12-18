@@ -732,6 +732,13 @@ describe("init-front: the front-only environment (self-consistency-guard off)", 
     await e.run("send", "--labels", "ENG-1", "--message", "work");
     const worker = e.hub.callsTo(/^POST \/api\/new-session/)[1];
     assert.equal("env" in worker.body, false);
+    // a dead front reopened by id (send --session <frontId>) keeps its env
+    const ffile = e.writeSession(r.out.sessionId, ["dispatcher"]);
+    e.writeDiscovery(r.out.sessionId, { sessionFile: ffile });
+    e.hub.sessions.get(r.out.sessionId).live = false;
+    const back = await e.run("send", "--session", r.out.sessionId, "--message", "hello front");
+    assert.equal(back.out.action, "reopened");
+    assert.deepEqual(e.hub.callsTo(/^POST \/api\/open-session/).at(-1).body, { sessionId: r.out.sessionId, env: { SCG_HOME: join(e.home, "front-scg") } });
   });
 });
 
