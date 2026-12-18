@@ -140,7 +140,8 @@ function createStubBridge() {
           { name: "turbo", source: "prompt" },
           { name: "skill:wiki", source: "skill" },
           { name: "skill:code-review", source: "skill" },
-          { name: "compact", source: "builtin", executable: true },
+          // The deployed bridge's builtin list resolves empty, so compact is absent
+          // here on purpose; the bot must still forward /compact by name.
           { name: "model", source: "builtin", executable: false },
         ],
       });
@@ -378,6 +379,30 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
     assert.equal(bridge.prompts.length, prompts);
     assert.equal(bridge.steers.length, steers);
     bridge.busy = false;
+  });
+
+  test("/compact is refused while a telegram turn is still in flight", async () => {
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    bridge.script = async (emit) => {
+      await gate;
+      emit({ type: "done", text: "compacted after hold", toolCalls: [], compact: true, tokensBefore: 10 });
+    };
+    let mark = tg.mark();
+    tg.say("/compact");
+    await until(() => bridge.prompts.at(-1)?.message === "/compact", "first compact prompt");
+    const prompts = bridge.prompts.length;
+    const steers = bridge.steers.length;
+    mark = tg.mark();
+    tg.say("/compact");
+    const m = await until(() => tg.messages(mark)[0], "inflight refusal");
+    assert.match(m.params.text, /\/compact not sent: session is busy/);
+    assert.equal(bridge.prompts.length, prompts);
+    assert.equal(bridge.steers.length, steers);
+    release();
+    await until(() => tg.messages(mark).some((x) => x.params.text.includes("compacted after hold")), "first compact reply");
   });
 
   test("a non-executable builtin keeps the unknown-command reply", async () => {

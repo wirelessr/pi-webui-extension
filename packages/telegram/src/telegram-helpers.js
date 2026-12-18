@@ -108,18 +108,23 @@ export function resultTexts(history, cursorMs) {
  * A prompt template or a skill is forwarded under its already-expanded name; a
  * builtin the bridge marks executable (today only /compact) is forwarded as
  * itself and must never be steered (the bridge's steer path does not intercept
- * it). Anything else is unknown and stays a local rejection.
+ * it). `bridgeBuiltins` names the builtins the bridge intercepts by name, for a
+ * deployed bridge whose /api/commands omits them (its builtin list resolves
+ * empty when pi's internal module is unreachable). Anything else is unknown and
+ * stays a local rejection.
  * @param {Array<{name: string, source: string, executable?: boolean}>} commands
  * @param {string} cmd — lowercased name without the slash
+ * @param {string[]} [bridgeBuiltins] — extra builtin names the bridge executes
  * @returns {{kind: "template"|"skill"|"builtin", name: string} | null}
  */
-export function resolveForwardCommand(commands, cmd) {
+export function resolveForwardCommand(commands, cmd, bridgeBuiltins = []) {
   const list = Array.isArray(commands) ? commands : [];
   if (list.some((c) => c.source === "prompt" && c.name === cmd)) return { kind: "template", name: cmd };
   if (list.some((c) => c.source === "skill" && c.name === `skill:${cmd}`)) return { kind: "skill", name: `skill:${cmd}` };
   if (list.some((c) => c.source === "builtin" && c.executable === true && c.name === cmd)) {
     return { kind: "builtin", name: cmd };
   }
+  if (bridgeBuiltins.includes(cmd)) return { kind: "builtin", name: cmd };
   return null;
 }
 

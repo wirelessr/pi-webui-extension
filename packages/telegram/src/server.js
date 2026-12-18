@@ -300,6 +300,11 @@ async function handleText(text) {
   runTurn(session, text); // not awaited: the poll loop must stay free for /stop
 }
 
+// Builtins the bridge's /api/prompt intercepts (bridge-app.js WEBUI_EXECUTABLE). A
+// deployed bridge's /api/commands omits them when its builtin list resolves empty, so
+// /compact is also matched by name.
+const BRIDGE_BUILTINS = ["compact"];
+
 // Not a bot command: if the session has a prompt template (/turbo), a skill (/wiki ->
 // /skill:wiki), or a bridge-executable builtin (/compact) of that name, forward it so pi or
 // the bridge handles it. A builtin is never steered while busy (the bridge's steer path
@@ -310,7 +315,7 @@ async function forwardTemplate({ cmd, args }) {
   if (!session) return send("No session selected. Use /sessions to pick one or /new to start one.");
   const id = encodeURIComponent(session.sessionId);
   const { commands } = await hubJson(`/s/${id}/api/commands`);
-  const target = resolveForwardCommand(commands, cmd);
+  const target = resolveForwardCommand(commands, cmd, BRIDGE_BUILTINS);
   if (!target) return send(`Unknown command /${cmd}. Try /help.`);
   const text = args ? `/${target.name} ${args}` : `/${target.name}`;
   if (target.kind !== "builtin") return handleText(text);
