@@ -69,10 +69,22 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
   // calls "scroll to bottom" — forgetting to, on a new path, can't break
   // follow (this was the queued-turn bug). This module only feeds it raw
   // scroll/gesture events and issues jumpToBottom() at genuine user-initiated
-  // jumps: a fresh send/user bubble, opening a view, the button, a full
-  // transcript reload.
-  const scroll = createScrollFollow({ $chat, $messages, $button: $scrollBottom, logFn });
+  // jumps: opening a view, the button, and a fresh transcript load/switch.
+  const scroll = createScrollFollow({
+    $chat, $messages, $button: $scrollBottom, logFn,
+    onEngage: () => flushPendingRebuild(),
+  });
   function forceScrollToBottom() { scroll.jumpToBottom(); }
+  // Overlays share $chat and scroll it to 0, which would look like the reader
+  // scrolling away; the manager saves/restores follow state around them, and
+  // a rebuild deferred while the overlay was open can flush once it closes.
+  overlayMgr.setFollowKeeper?.({
+    snapshot: scroll.snapshot,
+    restore: (snap) => {
+      scroll.restore(snap);
+      flushPendingRebuild();
+    },
+  });
 
   $chat.addEventListener("scroll", () => scroll.handleScroll());
   $chat.addEventListener("wheel", (e) => scroll.noteWheel(e.deltaY), { passive: true });
@@ -160,7 +172,6 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
           userEl.innerHTML = renderContent("user", skill.userMessage);
           target.appendChild(userEl);
         }
-        if (target === $messages) forceScrollToBottom();
         return;
       }
     }
@@ -168,10 +179,9 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
     el.className = `message ${role}`;
     el.innerHTML = renderContent(role, text);
     target.appendChild(el);
-    // A user message is a fresh send: jump to it (re-engage follow even if the
-    // user had scrolled up). Assistant/system content is followed by the
-    // observer if engaged — no explicit scroll here.
-    if (role === "user" && target === $messages) forceScrollToBottom();
+    // No explicit scroll here: new content (a send, an echoed steer, a replayed
+    // user message, an assistant reply) is followed only if the reader is still
+    // engaged at the bottom; a reader scrolled up keeps their place.
   }
 
   function formatUsage(usage) {
@@ -628,6 +638,9 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
     // re-checking watched files. Idempotent, so running again after a history
     // reload is harmless.
     surfaceWatchedChanges();
+    // A rebuild deferred while the reader was scrolled up can apply now that
+    // no assistant accumulator owns the live DOM (if they are back at the bottom).
+    flushPendingRebuild();
   }
 
   // Re-stat the watched files and, for any whose mtime differs from the version
@@ -1128,25 +1141,82 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
   // Bumped on every full transcript replace so an in-flight "load earlier"
   // (or a session switch mid-fetch) can tell its result is stale.
   let historyGen = 0;
+  // Bumped on every loadHistory/discard, including a deferred one, so an
+  // in-flight flush of an older deferred rebuild cannot apply over a newer
+  // request while the DOM (and any in-flight load-earlier) stays untouched.
+  let rebuildGen = 0;
   let earlierStart = 0;
   let earlierLoadingGen = -1;
   let $earlier = null;
 
+  // A post-turn rebuild that arrives while the reader is scrolled up is held
+  // back instead of redrawing under them: the live DOM keeps their reading
+  // position (and any load-earlier pages / live elements), and the rebuild is
+  // applied once they return to the bottom (onEngage → reloadFn re-fetches the
+  // latest page so the deferred data is never stale).
+  let pendingRebuild = null;
+
+  // True while something other than the transcript itself owns $chat / the
+  // live message DOM, so a deferred rebuild must wait (not wipe a streaming
+  // assistant bubble or redraw the hidden transcript under an overlay).
+  function rebuildBlocked() {
+    return !!accumulator || !!overlayMgr.getCurrent() || !scroll.isEngaged();
+  }
+
+  async function flushPendingRebuild() {
+    const p = pendingRebuild;
+    if (!p || rebuildBlocked()) return;
+    pendingRebuild = null;
+    const gen = rebuildGen;
+    try {
+      const data = await p.reloadFn();
+      if (gen !== rebuildGen) return; // superseded by a newer load / session switch
+      if (rebuildBlocked() || !data?.history?.length) {
+        if (!pendingRebuild) pendingRebuild = p; // keep it for the next engage/finish
+        return;
+      }
+      applyHistory(data.history, data.start || 0);
+      surfaceWatchedChanges();
+    } catch {
+      if (gen === rebuildGen && !pendingRebuild) pendingRebuild = p; // retry later
+    }
+  }
+
+  // Session switch / close: the old session's deferred rebuild must never land
+  // in the new (or emptied) transcript.
+  function discardPendingRebuild() {
+    pendingRebuild = null;
+    rebuildGen++;
+    historyGen++;
+  }
+
   // `start` = absolute index of history[0] in the full transcript (0 or
   // omitted = nothing earlier). When > 0 a "load earlier" button tops the view.
-  function loadHistory(history, start = 0) {
-    overlayMgr.closeAll(); // transcript is being replaced — no overlay may outlive it
-    historyGen++;
+  function loadHistory(history, start = 0, { preserveScroll = false, reloadFn = null } = {}) {
+    overlayMgr.closeAll(); // overlays do not outlive a load/rebuild
+    rebuildGen++;
+    pendingRebuild = null; // a newer load supersedes any deferred rebuild
+    if (preserveScroll && !scroll.isEngaged() && reloadFn) {
+      // Deferred: the DOM (and any in-flight load-earlier) is left untouched,
+      // so historyGen is bumped only when applyHistory actually replaces it.
+      pendingRebuild = { reloadFn };
+      return;
+    }
+    applyHistory(history, start);
+    surfaceWatchedChanges(); // fire-and-forget: re-flag any watched file changed since last view
+  }
+
+  function applyHistory(history, start = 0) {
+    historyGen++; // every full transcript replace invalidates in-flight load-earlier
     $messages.innerHTML = "";
     $earlier = null;
     const out = document.createDocumentFragment();
     renderHistory(history, out);
     $messages.appendChild(out);
     setEarlierBanner(start);
-    // The transcript was fully rebuilt — land at the bottom and re-engage
-    // follow regardless of any prior scroll position.
+    // A fresh transcript (initial load, session switch) or an applied rebuild
+    // (the reader is engaged at the bottom here) lands at the newest content.
     forceScrollToBottom();
-    surfaceWatchedChanges(); // fire-and-forget: re-flag any watched file changed since last view
   }
 
   function setEarlierBanner(start) {
@@ -1237,6 +1307,7 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
     setTypeExpanded,
     closeSubagentView,
     closeFileView,
+    discardPendingRebuild,
     clearWatched: () => watched.clear(),
   };
 }

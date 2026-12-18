@@ -505,7 +505,7 @@ import { formatStats } from "./utils.js";
         notifyAgentDone();
         getHistoryPage().then((data) => {
           if (data.history && data.history.length > 0) {
-            chat.loadHistory(data.history, data.start);
+            chat.loadHistory(data.history, data.start, { preserveScroll: true, reloadFn: getHistoryPage });
           }
         }).catch(() => {});
       }
@@ -552,7 +552,7 @@ import { formatStats } from "./utils.js";
       const rv = historyRevDecision(lastHistoryRev, status.historyRev, !!status.busy || $busyIndicator.classList.contains("busy"));
       if (rv.reload) {
         const data = await getHistoryPage();
-        if (data.history?.length) chat.loadHistory(data.history, data.start);
+        if (data.history?.length) chat.loadHistory(data.history, data.start, { preserveScroll: true, reloadFn: getHistoryPage });
       }
       lastHistoryRev = rv.nextRev;
     } catch {

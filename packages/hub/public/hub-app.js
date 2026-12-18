@@ -409,7 +409,7 @@ import { formatStats } from "/utils.js";
             // sub-messages). Rebuild from the canonical history.
             getHistoryPage(scopedFetch(sessionId)).then((data) => {
               if (sessionId === activeSessionId && data.history?.length) {
-                chat.loadHistory(data.history, data.start);
+                chat.loadHistory(data.history, data.start, { preserveScroll: true, reloadFn: () => getHistoryPage(scopedFetch(sessionId)) });
                 activeInterrupted = isTranscriptInterrupted(data.history);
               }
             }).catch(() => {});
@@ -441,6 +441,7 @@ import { formatStats } from "/utils.js";
     activeStreaming = false;
     streamStuckTicks = 0;
     activeInterrupted = false; // recomputed once this session's history loads
+    chat.discardPendingRebuild(); // an old session's deferred rebuild must not land here
     overlays.closeAll(); // overlays are per-session; never show the old session's
     chat.clearWatched(); // watched files are per-session; drop the previous session's
     setState({ activeSessionId: sessionId }); // → renders sidebar + queue
@@ -985,6 +986,7 @@ import { formatStats } from "/utils.js";
     if (s.sessionId === activeSessionId) {
       if (activeAttach) { activeAttach.abort(); activeAttach = null; }
       setState({ activeSessionId: null });
+      chat.discardPendingRebuild();
       $messages.innerHTML = "";
     }
     await pollUntil(async () => {
@@ -1297,7 +1299,7 @@ import { formatStats } from "/utils.js";
       if (rv.reload) {
         const data = await getHistoryPage(scopedFetch(id));
         if (id === activeSessionId && data.history?.length) {
-          chat.loadHistory(data.history, data.start);
+          chat.loadHistory(data.history, data.start, { preserveScroll: true, reloadFn: () => getHistoryPage(scopedFetch(id)) });
           activeInterrupted = isTranscriptInterrupted(data.history);
           if (!activeStreaming) setBusy(false);
         }

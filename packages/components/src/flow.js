@@ -87,7 +87,7 @@ export async function doSendPrompt(opts) {
     try {
       const data = await getHistoryFn();
       if (data.history && data.history.length > 0) {
-        chat.loadHistory(data.history, data.start);
+        chat.loadHistory(data.history, data.start, { preserveScroll: true, reloadFn: getHistoryFn });
         historyReloaded = true;
       }
     } catch {

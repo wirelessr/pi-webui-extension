@@ -8,7 +8,7 @@ import { createScrollFollow } from "../src/scroll-follow.js";
 // clock, a synchronous raf (runs the callback immediately so we can assert on
 // results, not timers), and a manual observer whose callback we fire by hand.
 
-function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, autoScrollWindowMs } = {}) {
+function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, autoScrollWindowMs, onEngage } = {}) {
   const $chat = { scrollTop: 500, scrollHeight, clientHeight }; // gap = 0 → at bottom
   const $messages = {};
   const buttonClasses = new Set(["hidden"]);
@@ -30,6 +30,7 @@ function makeHarness({ scrollHeight = 1000, clientHeight = 500, threshold, autoS
     $chat, $messages, $button,
     ...(threshold != null ? { threshold } : {}),
     ...(autoScrollWindowMs != null ? { autoScrollWindowMs } : {}),
+    ...(onEngage ? { onEngage } : {}),
     now, raf, observe,
   });
 
@@ -132,15 +133,65 @@ describe("handleScroll — classification", () => {
   });
 });
 
+describe("onEngage callback", () => {
+  test("fires when the reader returns to the bottom, not on initial engage", () => {
+    let calls = 0;
+    const h = makeHarness({ onEngage: () => calls++ });
+    assert.equal(calls, 0);
+    h.setGap(400); h.advance(500); h.sf.handleScroll();
+    assert.equal(calls, 0);
+    h.setGap(0); h.sf.handleScroll();
+    assert.equal(calls, 1);
+    h.setGap(0); h.sf.handleScroll(); // already engaged: no repeat
+    assert.equal(calls, 1);
+  });
+
+  test("fires on jumpToBottom from disengaged", () => {
+    let calls = 0;
+    const h = makeHarness({ onEngage: () => calls++ });
+    h.setGap(400); h.advance(500); h.sf.handleScroll();
+    h.sf.jumpToBottom("button");
+    assert.equal(calls, 1);
+  });
+});
+
 describe("noteWheel", () => {
-  test("wheel-up disengages immediately", () => {
+  test("wheel-up arms disengagement: the resulting scroll away disengages", () => {
     const h = makeHarness();
     h.sf.noteWheel(-120);
+    h.setGap(400);
+    h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), false);
   });
-  test("wheel-down does not disengage", () => {
+  test("wheel-up wins even inside the auto-scroll window", () => {
+    const h = makeHarness();
+    h.grow(300); h.mutate(); // recent auto-scroll (lastAutoScrollAt = now)
+    h.sf.noteWheel(-120);
+    h.setGap(120);
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), false);
+  });
+  test("wheel-up with no scroll event keeps following (short pane / nested scroll block)", () => {
+    const h = makeHarness({ scrollHeight: 400, clientHeight: 500 });
+    h.$chat.scrollTop = 0; // nothing can scroll up
+    h.sf.noteWheel(-120);
+    assert.equal(h.sf.isEngaged(), true);
+    h.grow(600); h.mutate();
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
+  });
+  test("wheel-down does not arm disengagement", () => {
     const h = makeHarness();
     h.sf.noteWheel(120);
+    h.setGap(400); h.advance(500);
+    h.sf.handleScroll(); // normal user-scroll-away path still works
+    assert.equal(h.sf.isEngaged(), false);
+  });
+  test("returning to the bottom clears a pending wheel-up", () => {
+    const h = makeHarness();
+    h.sf.noteWheel(-120); // armed, but no scroll event followed
+    h.setGap(0); h.sf.handleScroll(); // at bottom clears it
+    h.grow(300); h.mutate();
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
     assert.equal(h.sf.isEngaged(), true);
   });
 });
@@ -148,7 +199,7 @@ describe("noteWheel", () => {
 describe("jumpToBottom — user intent to see newest", () => {
   test("re-engages and scrolls even from disengaged", () => {
     const h = makeHarness();
-    h.sf.noteWheel(-120); // disengage
+    h.setGap(400); h.advance(500); h.sf.handleScroll(); // disengage
     assert.equal(h.sf.isEngaged(), false);
     h.sf.jumpToBottom("send");
     assert.equal(h.sf.isEngaged(), true);
@@ -181,15 +232,69 @@ describe("setActive — overlay covering the transcript", () => {
   });
 });
 
+describe("snapshot / restore — full transcript rebuild", () => {
+  test("snapshot captures the engaged state and scrollTop", () => {
+    const h = makeHarness();
+    h.$chat.scrollTop = 120;
+    h.setGap(380); h.advance(500); h.sf.handleScroll(); // disengage
+    h.$chat.scrollTop = 120;
+    assert.deepEqual(h.sf.snapshot(), { engaged: false, top: 120 });
+  });
+
+  test("restore(null) is a no-op", () => {
+    const h = makeHarness();
+    const before = h.$chat.scrollTop;
+    h.sf.restore(null);
+    assert.equal(h.$chat.scrollTop, before);
+    assert.equal(h.sf.isEngaged(), true);
+  });
+
+  test("engaged snapshot scrolls to the new bottom and stays engaged", () => {
+    const h = makeHarness();
+    const snap = h.sf.snapshot(); // engaged at bottom
+    h.grow(400); // rebuild made it taller
+    h.sf.restore(snap);
+    assert.equal(h.sf.isEngaged(), true);
+    assert.equal(h.$chat.scrollTop, h.$chat.scrollHeight);
+    // a scroll event from the rebuild right after must not read as user scroll
+    h.setGap(120);
+    h.advance(50);
+    h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), true);
+  });
+
+  test("disengaged snapshot keeps the reader's place (clamped to content)", () => {
+    const h = makeHarness();
+    h.$chat.scrollTop = 180;
+    h.advance(500); h.sf.handleScroll(); // gap = 320 → disengage
+    const snap = h.sf.snapshot();
+    h.grow(400);
+    // pollution while an overlay hid the transcript (collapsed gap → re-engaged)
+    h.setGap(-400); h.advance(500); h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), true);
+    h.sf.restore(snap);
+    assert.equal(h.$chat.scrollTop, 180);
+    assert.equal(h.sf.isEngaged(), false);
+    // content shrank below the saved top → clamp to the scrollable range
+    h.$chat.scrollHeight = 600; // max scrollTop = 100
+    h.sf.restore(snap);
+    assert.equal(h.$chat.scrollTop, 100);
+    assert.equal(h.sf.isEngaged(), false);
+  });
+});
+
 describe("reset — session switch / history reload", () => {
   test("clears disengage + drag/touch and returns to engaged", () => {
     const h = makeHarness();
+    h.setGap(400); h.advance(500); h.sf.handleScroll();
+    assert.equal(h.sf.isEngaged(), false);
     h.sf.noteWheel(-120);
     h.sf.setTouch(true);
     h.sf.setDrag(true);
     h.sf.reset();
     assert.equal(h.sf.isEngaged(), true);
-    // touch/drag cleared: an away scroll long after reset disengages normally
+    // touch/drag and any pending wheel-up cleared: an away scroll long after
+    // reset disengages via the normal path
     h.setGap(400); h.advance(500); h.sf.handleScroll();
     assert.equal(h.sf.isEngaged(), false);
   });
@@ -220,7 +325,8 @@ describe("getLog — diagnostics", () => {
   test("records transitions and auto-scrolls", () => {
     const h = makeHarness();
     h.grow(100); h.mutate(); // auto-scroll
-    h.sf.noteWheel(-120); // disengage
+    h.sf.noteWheel(-120); // arm wheel-up
+    h.setGap(120); h.sf.handleScroll(); // the resulting scroll disengages
     const log = h.sf.getLog();
     assert.ok(log.some((e) => e.event === "auto-scroll"));
     assert.ok(log.some((e) => e.event === "disengage" && e.reason === "wheel-up"));
@@ -242,7 +348,9 @@ describe("getLog — diagnostics", () => {
       now: () => 0, raf: (cb) => cb(), observe: () => ({ disconnect() {} }),
     });
     $chat.scrollHeight = 1400; sf.follow("mutation"); // an auto-scroll (high-frequency)
-    sf.noteWheel(-120); // disengage — a transition
+    sf.noteWheel(-120); // wheel-up, then the scroll event away from bottom
+    $chat.scrollTop = 500;
+    sf.handleScroll(); // disengage — a transition
     sf.setActive(false); // deactivate — a transition
     const messages = sent.map((s) => s.message);
     assert.ok(messages.includes("scroll: disengage"), "transition forwarded");
@@ -261,24 +369,25 @@ describe("getLog — diagnostics", () => {
       observe: () => ({ disconnect() {} }),
     });
     sf.follow("x"); // schedules (engaged) but doesn't run yet
-    sf.noteWheel(-120); // disengage before the frame fires
+    sf.noteWheel(-120); // user scrolls up before the frame fires
+    $chat.scrollTop = 100; // ...and that scroll event disengages
+    sf.handleScroll();
     pending(); // frame runs → should skip
     assert.ok(sf.getLog().some((e) => e.event === "skip-scroll" && e.why === "disengaged"));
   });
 
-  test("skip-scroll records inactive when overlay covered the transcript mid-frame", () => {
+  test("skip-scroll records inactive when the transcript is covered during jumpToBottom", () => {
     const $chat = { scrollTop: 500, scrollHeight: 1000, clientHeight: 500 };
-    let pending = null;
     const sf = createScrollFollow({
       $chat, $messages: {},
       now: () => 1000,
-      raf: (cb) => { pending = cb; },
+      raf: (cb) => cb(),
       observe: () => ({ disconnect() {} }),
     });
-    sf.jumpToBottom("x"); // engaged + schedules
-    sf.setActive(false); // overlay covers before the frame fires
-    pending();
+    sf.setActive(false); // overlay covers the transcript
+    sf.jumpToBottom("x");
     assert.ok(sf.getLog().some((e) => e.event === "skip-scroll" && e.why === "inactive"));
+    assert.equal($chat.scrollTop, 500); // did not scroll the hidden transcript
   });
 });
 
@@ -314,12 +423,14 @@ describe("disconnect", () => {
 
 describe("no button provided", () => {
   test("engagement toggles without a button element", () => {
+    const $chat = { scrollTop: 500, scrollHeight: 1000, clientHeight: 500 };
     const sf = createScrollFollow({
-      $chat: { scrollTop: 500, scrollHeight: 1000, clientHeight: 500 },
+      $chat,
       $messages: {},
       now: () => 1000, raf: (cb) => cb(), observe: () => ({ disconnect() {} }),
     });
-    sf.noteWheel(-120);
+    $chat.scrollTop = 100; // gap 400 → scroll away
+    sf.handleScroll();
     assert.equal(sf.isEngaged(), false);
     sf.jumpToBottom();
     assert.equal(sf.isEngaged(), true);
