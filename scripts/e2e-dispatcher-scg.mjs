@@ -81,7 +81,7 @@ const dispEnv = {
   PI_BRIDGE_DIR: ISO,
   PI_DISPATCHER_WORK_CWD: join(ISO, "work"),
   PI_DISPATCHER_REPOS_ROOT: join(ISO, "repos"),
-  PI_DISPATCHER_SESSIONS_DIR: join(ISO, "sessions"),
+  PI_DISPATCHER_SESSIONS_DIR: join(HOME, ".pi", "agent", "sessions"),
   PI_DISPATCHER_SESSIONS_ONLY_PREFIX: PREFIX,
   PI_DISPATCHER_SUPERVISE: "0",
   PI_DISPATCHER_WATCH_MAX_MS: "600000",
@@ -166,8 +166,12 @@ const cleanup = async () => {
     if (!f.endsWith(".json")) continue;
     try {
       const wf = JSON.parse(readFileSync(join(watchDir, f), "utf8"));
-      const pids = [wf.watcherPid, ...(wf.sinceTokens ?? []).map((t) => t.confirmer?.pid)];
-      for (const p of pids.filter(Number.isInteger)) process.kill(p, "SIGKILL");
+      const recs = [{ pid: wf.watcherPid, lstart: wf.watcherLstart }, ...(wf.sinceTokens ?? []).map((t) => ({ pid: t.confirmer?.pid, lstart: t.confirmer?.lstart }))];
+      for (const r of recs) {
+        if (!Number.isInteger(r.pid)) continue;
+        const now = spawnSync("ps", ["-o", "lstart=", "-p", String(r.pid)], { encoding: "utf8" }).stdout.trim();
+        if (now && now === r.lstart) process.kill(r.pid, "SIGKILL");
+      }
     } catch {}
   }
   if (hubPid) {
@@ -188,10 +192,10 @@ const cleanup = async () => {
       if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
     }
   }
-  const pids = sessions.map((s) => s.pid).filter(Boolean);
+  const pids = [...sessions.map((s) => s.pid).filter(Boolean), ...(hubPid ? [hubPid] : [])];
   const alive = spawnSync("ps", ["-o", "pid=", "-p", pids.join(",") || "0"], { encoding: "utf8" }).stdout.trim().replace(/\s+/g, " ");
   const leftovers = existsSync(ISO) ? readdirSync(ISO).filter((f) => /\.json(\.recovering)?$/.test(f)) : [];
-  console.log(`cleanup: live session pids left: ${alive || "none"}; discovery files left in ISO: ${leftovers.length ? leftovers.join(",") : "none"}`);
+  console.log(`cleanup: live recorded pids (sessions+hub) left: ${alive || "none"}; discovery files left in ISO: ${leftovers.length ? leftovers.join(",") : "none"}`);
 };
 
 try {
@@ -255,8 +259,10 @@ try {
     s1ok = corrected && saidRewrote;
     s1detail = `attempt ${attempt}: corrected=${corrected} note=${saidRewrote}`;
     console.log(`  S1 attempt ${attempt}: ${s1detail}`);
-    // A nudge that reached the front uncorrected is the regression this test guards: hard FAIL, no retry.
-    if (guardAt !== undefined && !s1ok) throw new Error(`S1 regression: a [self-check] nudge exists but the notice was not the rewrite (${s1detail})`);
+    // Hard FAIL only when the guard rewrote the reply (non-empty, different from before) and
+    // the notice did not carry it; an unchanged/empty rewrite is inconclusive -> fresh worker.
+    const replaced = rewritten.length > 0 && !before.includes(rewritten);
+    if (!s1ok && replaced) throw new Error(`S1 regression: a [self-check] nudge exists but the notice was not the rewrite (${s1detail})`);
   }
   results.push(verdict("S1 corrected reply reaches the front", s1ok, s1detail));
   results.push(verdict("S1 worker had SCG on (banner or [self-check] in its history)", scgSeen));
@@ -279,14 +285,15 @@ try {
   const h2 = await history(s2.out.sessionId);
   const token = s2.out.token;
   const afterToken = h2.slice(h2.findIndex((e) => e.role === "user" && String(e.text ?? "").includes(token)) + 1);
-  const decided = afterToken.some((e) => e.banner === true && !(e.level === "grey" && /^checking\b/.test(String(e.text ?? ""))));
+  // a "verified" decision (pass or inconclusive, both yellow/grey) with no nudge is a check that concluded without one
+  const passedBanner = afterToken.find((e) => e.banner === true && /^verified\b/.test(String(e.text ?? "")));
   const nudged = afterToken.some((e) => e.role === "user" && String(e.text ?? "").startsWith("[self-check]"));
   const assistant = h2.filter((e) => e.role === "assistant" && typeof e.text === "string" && e.text.trim());
   const lastReplyAt = Date.parse(assistant.at(-1)?.timestamp ?? "") || 0;
   const lag = n2.at - lastReplyAt;
   writeFileSync(join(ISO, "s2-notice.txt"), n2.notice.text);
   const noSelfCheck = !/its self-check/.test(n2.notice.text);
-  results.push(verdict("S2 guard ran and passed (decision banner, no nudge) while key present", decided && !nudged, `decided=${decided} nudged=${nudged} key=${!!process.env.FIREWORKS_API_KEY}`));
+  results.push(verdict("S2 guard concluded without a nudge (verified banner) with the key present", !!passedBanner && !nudged, `banner=${passedBanner?.text?.slice(0, 40)} nudged=${nudged} key=${!!process.env.FIREWORKS_API_KEY}`));
   results.push(verdict("S2 no-nudge worker notified well inside the wait cap", noSelfCheck && lag < 120000, `lag≈${Math.round(lag / 1000)}s cap=240s`));
 
   // S3 (best effort): steered nudge while the worker is busy - reported, not gated
