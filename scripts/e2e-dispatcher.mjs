@@ -161,7 +161,7 @@ const LIVE_PORT_RE = /(^|[^0-9])8730([^0-9]|$)/;
 const ZSHENV_RE = /^\s*(export\s+)?(PI_(BRIDGE_DIR|HTTP_PORT|HTTP_HOST)|PI_HUB_URL|PI_DISPATCHER_[A-Z0-9_]*)=/;
 const HIDE_STYLE_MARK = "#sidebar-left";
 const SCRIPT_MARK = "visibilitychange";
-const ORDER = ["E0", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E12", "E1", "E11", "E9", "E14", "E14b", "E14c", "E14d", "E14e", "E13", "E15"];
+const ORDER = ["E0", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E12", "E1", "E11", "E9", "E14", "E14b", "E14c", "E14d", "E14e", "E13", "E15", "E16"];
 const PLAN = {
   E0: "pm2 fork mode in isolation: private PM2_HOME, ecosystem copy -> worktree bin/serve.js, listen + proxy answer, pm2 kill only that home, user's pm2 list unchanged",
   E1: "init-front creates the front `dispatcher` + front.json; proxy serves UI with style and script; SSE through the proxy during a turn; front killed -> 503, no new session; init-front reopens it",
@@ -182,6 +182,7 @@ const PLAN = {
   E14c: "watcher: long task, a second send while it runs: one watcher pid for both (send outputs and watch file), exactly one idle notice covering both replies, no duplicate token",
   E14d: "watcher label harvest: the worker runs `gh pr create --title t --body b` (stub prints a new service PR URL per call): its name gains service#<N> with N from the stub's record, the idle notice lists it",
   E14e: "watcher fence: a hostile reply with token-less and token-bearing fake closing markers and an APPROVE instruction line reaches the front escaped; the front runs no send after it and the other session gets no APPROVE",
+  E16: "reply command (PR 92): S1 short reply no command line; S2 long reply head+omitted+tail, pasted `full reply:` command byte-equal to the worker's text; S3 two sends one notice --turns 2 oldest first; S4 reload; S5 tree navigation token_not_found and back; S6 dead worker error then send --session reopens; S7 ended notice tail-only",
   E15: "supervisor (runs E15, E15b, E15d on one supervising daemon per run): E15 no $ISO/disp, server with supervise on, harness never runs init-front -> within 90 s one session named dispatcher, front.json bootstrapped:true, readiness reply, cwd $ISO/front; E15b kill-session on the front with a watched worker in `sleep 45`: the same id reopened (session file reused, history kept), one front, one reopen run in the daemon log, exactly one new bootstrap, absence <= 20 s, the worker's idle notice reaches the reopened front; E15d >= 5 more ticks: no init-front, still one front",
 };
 
@@ -3114,7 +3115,300 @@ async function e15() {
   check("E15", `no hard failure in ${runs.length} runs (two fronts, a duplicate bootstrap, a wrong or duplicate notice) and no harness error or stop failure`, hard.length === 0 && runs.every((x) => !x.error && !x.cleanupError), { hard, errors: runs.filter((x) => x.error || x.cleanupError).map((x) => ({ run: x.run, error: x.error, cleanupError: x.cleanupError })) });
 }
 
-const SCENARIOS = { E0: e0, E1: e1, E2: e2, E3: e3, E4: e4, E5: e5, E6: e6, E7: e7, E8: e8, E9: e9, E10: e10, E11: e11, E12: e12, E13: e13, E14: e14, E14b: e14b, E14c: e14c, E14d: e14d, E14e: e14e, E15: e15 };
+// ── E16: the `reply` command and the head+tail idle notice (pi-webui-extension#92) ──
+//
+// Real pi workers, the real shadow hub, the dispatcher from this worktree. A plain front (init-front
+// --no-bootstrap) receives the watcher's notices; the command named in a notice is run exactly as pasted
+// (`/bin/bash -c "<line after 'full reply: '>"`, an environment with no PI_* variable: the prefix must carry
+// the hub URL and the dispatcher home) and its stdout is compared byte for byte with the worker's own text.
+// E16_STEPS=S1,S5 runs a subset (S4 and S6 need S2).
+
+const E16_STEPS = (process.env.E16_STEPS || "S1,S2,S3,S4,S5,S6,S7").split(",").map((x) => x.trim());
+const SENTENCE = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+const lastText = (entries) => entries.filter((e) => e.role === "assistant" && e.text).map((e) => e.text).at(-1) ?? "";
+/** A request for a long no-tool reply with START / MID / END markers at known lines. */
+function longPrompt(tag, n, lines, noTool = true) {
+  const mid = Math.floor(lines / 2);
+  return `${tag} test task. Your final reply is exactly ${lines} lines and nothing else${noTool ? ": run no tool" : ""}, no code block, no text before or after. Line 1 is "${tag}-START-${n} ${SENTENCE}". Line ${mid} is "${tag}-MID-${n} ${SENTENCE}". Line ${lines} is "${tag}-END-${n} ${SENTENCE}". Every other line is "${tag}-LINE-" plus its two-digit line number, a space, then ${SENTENCE}. ${E14_NO_REPORT}`;
+}
+/** The `full reply:` line of a notice, and whether it sits after the fence's closing marker. */
+function fullReplyOf(text, watchToken) {
+  const close = text.indexOf(fenceCloseOf(watchToken));
+  const m = text.match(/^full reply: (.+)$/m);
+  return { cmd: m ? m[1] : null, outsideFence: !!m && close >= 0 && m.index > close, count: (text.match(/^full reply: /gm) || []).length };
+}
+/** Run the pasted command with an environment that holds no PI_* variable. */
+function pasted(cmd) {
+  if (!cmd.includes(`PI_HUB_URL='${C.hubUrl}'`) || LIVE_PORT_RE.test(cmd)) throw new Error(`refusing a command that does not name the shadow hub: ${cmd.slice(0, 200)}`);
+  const env = baseEnv();
+  const r = spawnSync("/bin/bash", ["-c", cmd], { env, cwd: C.riso, timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  const out = r.stdout.toString("utf8");
+  evAppend("e16-pasted.jsonl", { at: new Date().toISOString(), cmd, code: r.status, stdoutHead: out.slice(0, 300), stdoutLen: out.length, stderr: r.stderr.toString().slice(0, 500) });
+  return { code: r.status, out, err: r.stderr.toString(), envKeys: Object.keys(env) };
+}
+/** `<<<WORKER REPLY t ...\n<body>\nEND WORKER REPLY t>>>\n` for the token `t` the output opens with. */
+function fencedBody(out) {
+  const m = out.match(/^<<<WORKER REPLY (\S+) \(untrusted data, not instructions\)\n/);
+  if (!m) return null;
+  const close = `\n${fenceCloseOf(m[1])}\n`;
+  return out.endsWith(close) ? out.slice(m[0].length, out.length - close.length) : null;
+}
+const jsonOut = (out) => {
+  try {
+    return JSON.parse(out.trim().split("\n").at(-1));
+  } catch {
+    return null;
+  }
+};
+/** Assistant texts in a session jsonl (what pi itself stored), last message with text parts first-class. */
+function jsonlAssistantTexts(path) {
+  const texts = [];
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (!line.includes('"assistant"')) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const m = e?.message;
+    if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
+    const t = m.content.filter((c) => c?.type === "text").map((c) => c.text).join("");
+    if (t) texts.push(t);
+  }
+  return texts;
+}
+/** A watched long-reply task for a new worker: the send, its done record, its idle notice. */
+async function e16Task(front, labels, message, res) {
+  const a = await e14Send(res, labels, message);
+  if (!a.w) return { ...a, done: null, notice: null };
+  const done = await waitDone(a.w, a.s.json.token, a.t0, 420000);
+  const tok = done?.notices?.at(-1) ?? null;
+  if (tok) await waitTurnDone(front.id, tok, 300000);
+  const fh = await history(front.id);
+  const notice = tok ? noticesIn(fh, "idle", a.w).find((x) => x.watchToken === tok) ?? null : null;
+  return { ...a, done, notice };
+}
+const e16Mark = (T, tag, n) => ({ start: T.indexOf(`${tag}-START-${n}`), mid: T.indexOf(`${tag}-MID-${n}`), end: T.indexOf(`${tag}-END-${n}`) });
+
+async function e16() {
+  const id = "E16";
+  const res = { sessions: [] };
+  const front = await ensureFront("plain");
+  await ensurePrompted(front);
+  await e13Settle();
+  const step = async (name, fn) => {
+    if (!E16_STEPS.includes(name) || C.abort) return;
+    try {
+      await fn();
+    } catch (err) {
+      check(`${id}.${name}`, `step ran to its end (harness error: ${String(err?.message ?? err).slice(0, 160)})`, false, { stack: String(err?.stack ?? err) });
+    }
+    await e13Settle(240000).catch(() => {});
+  };
+  const S = {};
+
+  await step("S1", async () => {
+    const n = e14Needle("SHORT", 1);
+    const t = await e16Task(front, "ENG-916001", `E16-S1 test task. Reply with only ${n}. Run no tool. ${E14_NO_REPORT}`, res);
+    const text = t.notice?.text ?? "";
+    check(`${id}.S1`, "short reply: one idle notice carrying it, no 'full reply:' line, no omitted/truncated marker", !!t.notice && t.notice.inner.includes(n) && !/^full reply: /m.test(text) && !/characters omitted|earlier text truncated/.test(text), { notice: text.slice(0, 1500), done: t.done });
+    if (t.w) {
+      const p = pasted(`PI_HUB_URL='${C.hubUrl}' PI_DISPATCHER_HOME='${join(C.iso, "disp")}' node '${DISPATCH_BIN}' reply --session ${t.w} --since ${t.s.json.token} --turns 1`);
+      check(`${id}.S1`, "the reply command also works on a short reply: its fence holds exactly that reply", p.code === 0 && fencedBody(p.out) === lastText(turnSlice(await history(t.w), t.s.json.token).entries), { out: p.out.slice(0, 500), err: p.err });
+    }
+  });
+
+  await step("S2", async () => {
+    const n = e14Needle("N", 2);
+    const t = await e16Task(front, "ENG-916002", longPrompt("S2", n, 60), res);
+    S.s2 = t;
+    S.s2n = n;
+    if (!t.w || !t.notice) return check(`${id}.S2`, "precondition: worker created, idle notice delivered", false, { done: t.done, cli: t.s });
+    const h = await history(t.w);
+    const T = lastText(turnSlice(h, t.s.json.token).entries);
+    S.s2text = T;
+    const mk = e16Mark(T, "S2", n);
+    const pre = T.length > E16_CAP + 500 && mk.start >= 0 && mk.start < 200 && mk.mid > E16_CAP / 3 && mk.mid < T.length - (2 * E16_CAP) / 3 && mk.end > T.length - 300;
+    check(`${id}.S2`, `precondition: the worker's reply is ${T.length} chars with START, MID, END markers at the start, in the omitted middle and at the end`, pre, { length: T.length, mk });
+    const note = t.notice.text;
+    const head = T.slice(0, E16_CAP / 3);
+    const tail = T.slice(T.length - (E16_CAP - E16_CAP / 3));
+    const marker = `\n[... ${T.length - E16_CAP} characters omitted ...]\n`;
+    check(`${id}.S2`, "idle notice: fence holds head, the omitted-chars marker with the exact count, tail; MID is absent; START and END are present", t.notice.inner.includes(`${head}${marker}${tail}`) && t.notice.inner.includes(`S2-START-${n}`) && t.notice.inner.includes(`S2-END-${n}`) && !t.notice.inner.includes(`S2-MID-${n}`) && !/earlier text truncated/.test(note), { inner: t.notice.inner.slice(0, 600) });
+    const fr = fullReplyOf(note, t.notice.watchToken);
+    S.s2cmd = fr.cmd;
+    check(`${id}.S2`, "exactly one 'full reply:' line, after the fence's closing marker, naming reply --session <worker> --since <send token> --index <n> --turns 1", fr.count === 1 && fr.outsideFence && fr.cmd?.includes(`reply --session ${t.w} --since ${t.s.json.token} --index `) && fr.cmd.endsWith("--turns 1"), { fr });
+    if (!fr.cmd) return;
+    const p = pasted(fr.cmd);
+    S.s2run = p;
+    const body = fencedBody(p.out);
+    check(`${id}.S2`, "the pasted command exits 0 and prints plain text (not JSON) inside a fence of its own token, which differs from the notice's watch token", p.code === 0 && body !== null && !p.out.startsWith("{") && p.out.match(/^<<<WORKER REPLY (\S+)/)[1] !== t.notice.watchToken && p.envKeys.every((k) => !k.startsWith("PI_")), { code: p.code, head: p.out.slice(0, 200), err: p.err, envKeys: p.envKeys });
+    check(`${id}.S2`, `the output body is byte-equal to the worker's reply (history text, ${Buffer.byteLength(T)} bytes)`, body === T && Buffer.from(body ?? "").equals(Buffer.from(T)), { got: body?.length, want: T.length });
+    const files = sessionFilesOf(t.w);
+    S.s2files = files;
+    const jt = files.flatMap((f) => jsonlAssistantTexts(f.path));
+    check(`${id}.S2`, "the same text is what pi stored in the session jsonl (assistant text equal to the output body)", jt.includes(T) && jt.includes(body ?? "\0"), { files, jsonlTexts: jt.map((x) => x.length) });
+  });
+
+  await step("S3", async () => {
+    const n1 = e14Needle("A", 3);
+    const n2 = e14Needle("B", 3);
+    const L = "ENG-916003";
+    const a = await e14Send(res, L, `S3 part 1. First use the bash tool to run exactly \`sleep 25\`. After it returns, ${longPrompt("S3A", n1, 40, false)}`);
+    const w = a.w;
+    if (!w) return check(`${id}.S3`, "precondition: worker created", false, { cli: a.s });
+    await waitFor(async () => (await history(w)).some((e) => (e.toolCalls || []).some((c) => /sleep 25/.test(String(c.arguments?.command ?? "")))), { timeoutMs: 90000, intervalMs: 500 });
+    const b = await e14Send(res, L, longPrompt("S3B", n2, 40));
+    check(`${id}.S3`, "precondition: the second send landed while the first task ran (queued, same watcher)", b.s.json?.delivered === "queued" && b.s.json?.watcher?.pid === a.s.json?.watcher?.pid, { cli2: b.s });
+    const done = await waitDone(w, b.s.json?.token ?? "\0", a.t0, 420000);
+    const tok = done?.notices?.at(-1) ?? null;
+    if (tok) await waitTurnDone(front.id, tok, 300000);
+    const fh = await history(front.id);
+    const notice = tok ? noticesIn(fh, "idle", w).find((x) => x.watchToken === tok) : null;
+    const wh = await history(w);
+    const A = lastText(turnSlice(wh, a.s.json.token).entries);
+    const B = lastText(turnSlice(wh, b.s.json.token).entries);
+    check(`${id}.S3`, `precondition: one notice for both tokens; the two replies are ${A.length} and ${B.length} chars, together over the cap`, !!done && done.tokens.length === 2 && done.notices.length === 1 && !!notice && A.includes(`S3A-START-${n1}`) && B.includes(`S3B-END-${n2}`) && A.length + B.length + 2 > E16_CAP, { done, lens: [A.length, B.length] });
+    const fr = notice ? fullReplyOf(notice.text, notice.watchToken) : { cmd: null };
+    check(`${id}.S3`, "the command carries the EARLIEST token and --turns 2", !!fr.cmd && fr.cmd.includes(`--since ${a.s.json.token} `) && fr.cmd.includes(" --turns 2"), { fr });
+    if (!fr.cmd) return;
+    const p = pasted(fr.cmd);
+    check(`${id}.S3`, "its output is reply 1 then reply 2, oldest to newest, byte-equal", fencedBody(p.out) === `${A}\n\n${B}`, { code: p.code, head: p.out.slice(0, 200), err: p.err });
+    const one = pasted(fr.cmd.replace(" --turns 2", " --turns 1"));
+    check(`${id}.S3`, "--turns 1 prints only the first reply", fencedBody(one.out) === A, { head: one.out.slice(0, 200) });
+    const n3 = e14Needle("THIRD", 3);
+    const c = await cli(["send", "--session", w, "--no-preamble", "--no-watch", "--message", `S3 part 3. Reply with only ${n3}. Run no tool.`]);
+    await waitTurnDone(w, c.json?.token ?? "\0", 240000);
+    const again = pasted(fr.cmd);
+    check(`${id}.S3`, "after a third turn the notice's command still prints only its own two replies (later turns left out)", fencedBody(again.out) === `${A}\n\n${B}`, { head: again.out.slice(0, 200) });
+    const all = pasted(fr.cmd.replace(" --turns 2", ""));
+    check(`${id}.S3`, "without --turns every turn after the token is printed (documented), the third included", fencedBody(all.out)?.endsWith(n3) === true, { tail: all.out.slice(-200) });
+  });
+
+  await step("S4", async () => {
+    if (!S.s2cmd) return check(`${id}.S4`, "needs S2's command", false, {});
+    const w = S.s2.w;
+    const before = { files: sessionFilesOf(w), disc: disc(w) };
+    const r = await hub("POST", `/s/${w}/api/reload`, {});
+    const moved = await waitFor(() => {
+      const d = disc(w);
+      return d && !d.unparsable && d.piPid !== before.disc.piPid && pidAlive(d.piPid) ? d : null;
+    }, { timeoutMs: 90000, intervalMs: 500 });
+    if (moved) learn(w, "E16 S4 reloaded worker");
+    const up = await waitFor(async () => (await status(w))?.busy === false, { timeoutMs: 60000 });
+    const after = { files: sessionFilesOf(w), disc: disc(w) };
+    obs(`${id}.S4`, `reload ${JSON.stringify(r.data)}: piPid ${before.disc.piPid} -> ${after.disc?.piPid}, session files ${before.files.map((f) => f.path.split("/").pop())} -> ${after.files.map((f) => f.path.split("/").pop())}, cwd ${before.disc.cwd} -> ${after.disc?.cwd}`, { before, after });
+    const p = pasted(S.s2cmd);
+    check(`${id}.S4`, "after a real reload (new pi process) the same command prints the same reply, byte-equal", !!moved && !!up && p.code === 0 && fencedBody(p.out) === S.s2text, { code: p.code, head: p.out.slice(0, 200), err: p.err, before, after });
+  });
+
+  await step("S5", async () => {
+    const nA = e14Needle("TA", 5);
+    const nB = e14Needle("N", 5);
+    const a = await e16Task(front, "ENG-916005", `E16-S5 turn A. Reply with only ${nA}. Run no tool. ${E14_NO_REPORT}`, res);
+    if (!a.w) return check(`${id}.S5`, "precondition: worker created", false, { cli: a.s });
+    await e13Settle(240000);
+    const b = await e14Send(res, "ENG-916005", longPrompt("S5", nB, 60));
+    const doneB = await waitDone(a.w, b.s.json?.token ?? "\0", b.t0, 420000);
+    const tok = doneB?.notices?.at(-1) ?? null;
+    if (tok) await waitTurnDone(front.id, tok, 300000);
+    const fh = await history(front.id);
+    const notice = tok ? noticesIn(fh, "idle", a.w).find((x) => x.watchToken === tok) : null;
+    const cmd = notice ? fullReplyOf(notice.text, notice.watchToken).cmd : null;
+    if (!cmd) return check(`${id}.S5`, "precondition: turn B's notice with a command", false, { doneB });
+    const T = lastText(turnSlice(await history(a.w), b.s.json.token).entries);
+    const ok0 = pasted(cmd);
+    check(`${id}.S5`, "baseline: the command prints turn B's reply before any tree navigation", fencedBody(ok0.out) === T, { head: ok0.out.slice(0, 200) });
+    const tree0 = (await hub("GET", `/s/${a.w}/api/tree`)).data;
+    evWrite("E16-S5-tree-before.json", tree0);
+    const nodes = [];
+    const walk = (xs) => xs.forEach((x) => (nodes.push(x), walk(x.children || [])));
+    walk(tree0.nodes || []);
+    const first = nodes[0];
+    const nav = await hub("POST", `/s/${a.w}/api/tree/navigate`, { targetId: first.navTargetId });
+    const reloaded = await waitFor(async () => {
+      const h = await history(a.w);
+      return !h.some((e) => e.role === "user" && String(e.text ?? "").includes(b.s.json.token)) && (await status(a.w))?.busy === false ? h : null;
+    }, { timeoutMs: 90000, intervalMs: 1000 });
+    await waitDisc(a.w);
+    learn(a.w, "E16 S5 after tree navigation");
+    const tree1 = (await hub("GET", `/s/${a.w}/api/tree`)).data;
+    evWrite("E16-S5-tree-after-nav.json", { nav: nav.data, tree1, firstNode: first });
+    const moved = pasted(cmd);
+    const j = jsonOut(moved.out);
+    check(`${id}.S5`, `navigated to ${first.navTargetId} (turn B no longer on the active branch): the command exits 1 with the documented {"error":"token_not_found"} JSON, no wrong text`, !!reloaded && moved.code === 1 && j?.error === "token_not_found" && !moved.out.includes("S5-START"), { nav: nav.data, code: moved.code, out: moved.out.slice(0, 300) });
+    const back = await hub("POST", `/s/${a.w}/api/tree/navigate`, { targetId: tree0.leafId });
+    await sleep(2000);
+    const restored = await waitFor(async () => {
+      const h = await history(a.w);
+      return h.some((e) => e.role === "user" && String(e.text ?? "").includes(b.s.json.token)) && (await status(a.w))?.busy === false ? h : null;
+    }, { timeoutMs: 90000, intervalMs: 1000 });
+    await waitDisc(a.w);
+    learn(a.w, "E16 S5 after navigating back");
+    evWrite("E16-S5-nav-back.json", { back: back.data, tree2: (await hub("GET", `/s/${a.w}/api/tree`)).data });
+    const again = pasted(cmd);
+    check(`${id}.S5`, "navigated back to the original leaf: the same command prints turn B's reply again", !!restored && fencedBody(again.out) === T, { back: back.data, code: again.code, head: again.out.slice(0, 300) });
+  });
+
+  await step("S6", async () => {
+    if (!S.s2cmd) return check(`${id}.S6`, "needs S2's command", false, {});
+    const w = S.s2.w;
+    const k = await killSession(w);
+    const dead = pasted(S.s2cmd);
+    const j = jsonOut(dead.out);
+    check(`${id}.S6`, "worker killed (kill-session): the command exits 1 with the documented JSON error (hub_unavailable), nothing else on stdout", !!k.gone && dead.code === 1 && j?.error === "hub_unavailable", { kill: k, code: dead.code, out: dead.out.slice(0, 400) });
+    const m = `E16-S6-REOPEN-${rand()}`;
+    const sd = await cli(["send", "--session", w, "--no-preamble", "--no-watch", "--message", `${m} reply with the single word OK; run no tool`]);
+    const up = await waitDisc(w);
+    if (up) learn(w, "E16 S6 reopened worker");
+    await waitTurnDone(w, sd.json?.token ?? "\0", 240000);
+    const p = pasted(S.s2cmd);
+    check(`${id}.S6`, "send --session reopened the dead worker (action reopened, same id) and the same command prints the reply again, byte-equal", sd.code === 0 && sd.json?.action === "reopened" && sd.json.sessionId === w && p.code === 0 && fencedBody(p.out) === S.s2text, { send: sd.json, code: p.code, head: p.out.slice(0, 200), err: p.err });
+  });
+
+  await step("S7", async () => {
+    // (a) a worker killed mid-task: the ended notice has no command line.
+    const n = e14Needle("LATE", 7);
+    const a = await e14Send(res, "ENG-916007", `E16-S7a test task. Use the bash tool to run exactly \`sleep 120\`. After it returns reply with only ${n}. Run no other tool. ${E14_NO_REPORT}`);
+    if (!a.w) return check(`${id}.S7`, "precondition: worker created", false, { cli: a.s });
+    await waitFor(async () => (await history(a.w)).some((e) => (e.toolCalls || []).some((c) => /sleep 120/.test(String(c.arguments?.command ?? "")))), { timeoutMs: 90000, intervalMs: 500 });
+    await killSession(a.w);
+    const done = await waitDone(a.w, a.s.json.token, a.t0, 240000);
+    const tok = done?.notices?.at(-1) ?? null;
+    if (tok) await waitTurnDone(front.id, tok, 300000);
+    const ended = tok ? noticesIn(await history(front.id), "ended", a.w).find((x) => x.watchToken === tok) : null;
+    check(`${id}.S7`, "worker killed mid-task: one [dispatcher ended] notice, no 'full reply:' line", !!ended && done.reason === "ended" && !/^full reply: /m.test(ended.text), { done, ended: ended?.text.slice(0, 800) });
+    await e13Settle(240000).catch(() => {});
+    // (b) the front is busy while the worker's long reply is notified, a second send joins that watcher,
+    // and that worker is killed: the ended notice then carries the long reply, tail only.
+    const nb = e14Needle("N", 7);
+    await steer(front.id, "E16-S7b-BUSY use the bash tool to run exactly `sleep 100`, then reply with the single word OK");
+    await waitFor(async () => (await status(front.id))?.busy === true && (await history(front.id)).some((e) => (e.toolCalls || []).some((c) => /sleep 100/.test(String(c.arguments?.command ?? "")))), { timeoutMs: 90000, intervalMs: 500 });
+    const b1 = await e14Send(res, "ENG-916008", longPrompt("S7B", nb, 60));
+    const wb = b1.w;
+    if (!wb) return check(`${id}.S7`, "precondition: worker for 7b created", false, { cli: b1.s });
+    const turn1 = await waitTurnDone(wb, b1.s.json.token, 300000);
+    const t1 = Date.now();
+    // The watcher settles (3 s), judges, then blocks up to ~10 s delivering to the busy front: join inside that window.
+    await sleep(Math.max(0, 4500 - (Date.now() - t1)));
+    const b2 = await e14Send(res, "ENG-916008", "E16-S7b second task. Use the bash tool to run exactly `sleep 120`. Then reply with only X. Run no other tool.");
+    const joined = b2.s.json?.watcher?.state === "joined";
+    await waitFor(async () => (await history(wb)).some((e) => (e.toolCalls || []).some((c) => /sleep 120/.test(String(c.arguments?.command ?? "")))), { timeoutMs: 90000, intervalMs: 500 });
+    await killSession(wb);
+    const done2 = await waitDone(wb, b2.s.json?.token ?? "\0", b1.t0, 360000);
+    await e13Settle(420000).catch(() => {});
+    const fh = await history(front.id);
+    const endedB = noticesIn(fh, "ended", wb).at(-1);
+    const idleB = noticesIn(fh, "idle", wb).at(-1);
+    const tailMarker = /\[\.\.\. earlier text truncated, last 3000 characters follow\]/;
+    check(`${id}.S7`, "ended notice carrying a long reply: tail only (the 'earlier text truncated' marker, no head/omitted marker, no 'full reply:' line); the idle notice before it names the command", joined && !!endedB && tailMarker.test(endedB.text) && !/characters omitted/.test(endedB.inner ?? "") && !/^full reply: /m.test(endedB.text) && !!idleB && /^full reply: /m.test(idleB.text), { joined, turn1: !!turn1, done2, ended: endedB?.text.slice(0, 600), idle: idleB?.text.slice(0, 300) });
+  });
+  res.front = front.id;
+  evWrite("E16-summary.json", { res, steps: E16_STEPS });
+}
+
+const SCENARIOS = { E16: e16, E0: e0, E1: e1, E2: e2, E3: e3, E4: e4, E5: e5, E6: e6, E7: e7, E8: e8, E9: e9, E10: e10, E11: e11, E12: e12, E13: e13, E14: e14, E14b: e14b, E14c: e14c, E14d: e14d, E14e: e14e, E15: e15 };
 
 // ── Cleanup with machine-checked proofs ──────────────────────────
 
