@@ -13,6 +13,7 @@ function mockChat(overrides = {}) {
     showError: [],
     loadHistory: [],
     loadHistoryStart: [],
+    loadHistoryOpts: [],
   };
   return {
     calls,
@@ -21,7 +22,7 @@ function mockChat(overrides = {}) {
     finishAssistantMessage: () => calls.finishAssistantMessage++,
     handleEvent: (event) => calls.handleEvent.push(event),
     showError: (msg) => calls.showError.push(msg),
-    loadHistory: (history, start) => calls.loadHistory.push(history) && calls.loadHistoryStart.push(start),
+    loadHistory: (history, start, opts) => calls.loadHistory.push(history) && calls.loadHistoryStart.push(start) && calls.loadHistoryOpts.push(opts),
     ...overrides,
   };
 }
@@ -199,6 +200,10 @@ describe("doSendPrompt — core send flow", () => {
     assert.equal(result.completed, false);
     assert.equal(result.historyReloaded, true);
     assert.equal(chat.calls.loadHistory.length, 1);
+    // the safety-net reload must not yank a reader who scrolled up
+    assert.equal(chat.calls.loadHistoryOpts.length, 1);
+    assert.equal(chat.calls.loadHistoryOpts[0].preserveScroll, true);
+    assert.equal(chat.calls.loadHistoryOpts[0].reloadFn, opts.getHistoryFn);
   });
 
   test("history reload forwards the page start so chat can offer earlier messages", async () => {

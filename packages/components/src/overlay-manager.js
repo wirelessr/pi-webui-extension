@@ -19,13 +19,25 @@
 export function createOverlayManager({ $chat, $messages }) {
   let current = null;
   let savedScrollTop = 0;
+  let savedFollow = null;
+  let followKeeper = null; // { snapshot(), restore(snap) } — the transcript's scroll-follow
 
   return {
+    /**
+     * Let the manager preserve the transcript's follow state across an overlay
+     * (views that scroll $chat would otherwise pollute "is the reader at the
+     * bottom?" while the transcript is hidden).
+     */
+    setFollowKeeper(keeper) {
+      followKeeper = keeper;
+    },
+
     /** A view is opening: close any other overlay, hide the transcript. */
     open(handle) {
       if (current === handle) return;
       if (current) current.close();
       savedScrollTop = $chat.scrollTop;
+      savedFollow = followKeeper ? followKeeper.snapshot() : null;
       current = handle;
       $messages.style.display = "none";
     },
@@ -36,6 +48,7 @@ export function createOverlayManager({ $chat, $messages }) {
       current = null;
       $messages.style.display = "";
       $chat.scrollTop = savedScrollTop;
+      if (savedFollow && followKeeper) followKeeper.restore(savedFollow);
     },
 
     /** Close whatever overlay is open (session switch, history reload). */

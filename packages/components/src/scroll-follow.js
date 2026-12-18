@@ -32,6 +32,8 @@
  * @param {number} [opts.threshold=60] — "at bottom" tolerance in px
  * @param {number} [opts.autoScrollWindowMs=150] — how recent our auto-scroll must be to own an event
  * @param {number} [opts.logSize=200] — ring-buffer capacity for the diagnostic log
+ * @param {() => void} [opts.onEngage] — called when follow transitions from
+ *   disengaged back to engaged (the reader returned to the bottom).
  * @param {(level: string, message: string, data?: object) => void} [opts.logFn] —
  *   sink for state-TRANSITION events (engage/disengage/skip/activate), forwarded
  *   to the app's server log (bridge.log). High-frequency auto-scrolls are NOT
@@ -48,6 +50,7 @@ export function createScrollFollow({
   autoScrollWindowMs = 150,
   logSize = 200,
   logFn = () => {},
+  onEngage = () => {},
   now = () => performance.now(),
   raf = (cb) => requestAnimationFrame(cb),
   observe = defaultObserve,
@@ -56,6 +59,7 @@ export function createScrollFollow({
   let lastAutoScrollAt = -Infinity; // now() of our last programmatic scrollTop write
   let touchActive = false; // finger down (touch scroll)
   let dragActive = false; // mouse button down (scrollbar drag)
+  let wheelUpPending = false; // a wheel-up gesture is awaiting its scroll event
   let active = true; // false while an overlay covers the transcript
   let scrollPending = false; // a scroll is already scheduled for the next frame
 
@@ -80,6 +84,7 @@ export function createScrollFollow({
     if (engaged !== v) {
       engaged = v;
       record(v ? "engage" : "disengage", { reason });
+      if (v) onEngage();
     }
     // The button mirrors ENGAGEMENT, not instantaneous geometry — while
     // following, the gap is transiently non-zero between content growth and the
@@ -117,11 +122,21 @@ export function createScrollFollow({
   }
 
   // Force the viewport to the bottom and re-engage — for genuinely
-  // user-initiated jumps (the user sent a message, opened a view, clicked the
-  // jump button) where "take me to the newest content" is the intent.
+  // user-initiated jumps (opening a view, clicking the jump button) and a
+  // fresh transcript load / session switch, where "take me to the newest
+  // content" is the intent. Synchronous: a full rebuild repaints taller
+  // content right before this, and a queued layout-collapse scroll event
+  // arriving before a deferred frame would read as "user scrolled away" and
+  // cancel the follow.
   function jumpToBottom(reason = "jump") {
     setEngaged(true, reason);
-    scheduleScroll(reason);
+    if (!active) {
+      record("skip-scroll", { reason, why: "inactive" });
+      return;
+    }
+    lastAutoScrollAt = now();
+    $chat.scrollTop = $chat.scrollHeight;
+    record("auto-scroll", { reason });
   }
 
   // A raw scroll event on the pane. Classifies into engage / disengage / ignore
@@ -129,7 +144,13 @@ export function createScrollFollow({
   function handleScroll() {
     const g = gap();
     if (g < threshold) {
+      wheelUpPending = false;
       setEngaged(true, "at-bottom");
+      return;
+    }
+    if (wheelUpPending) {
+      wheelUpPending = false;
+      setEngaged(false, "wheel-up");
       return;
     }
     if (touchActive || dragActive || now() - lastAutoScrollAt > autoScrollWindowMs) {
@@ -139,10 +160,14 @@ export function createScrollFollow({
     record("ignore-scroll", { gap: Math.round(g) }); // our own scroll racing growth
   }
 
+  // A wheel-up only ARMS disengagement: the next scroll event away from the
+  // bottom is then treated as the user's own scroll (even inside the
+  // autoScrollWindowMs where it would otherwise be dismissed as ours). A wheel
+  // that moves nothing — short transcript, already at the top, or a nested
+  // scrollable block that latches the gesture — produces no $chat scroll event
+  // and therefore never disengages follow.
   function noteWheel(deltaY) {
-    // Wheel-up is an unambiguous user gesture; its scroll event alone can't be
-    // told apart from ours mid-stream, so disengage immediately.
-    if (deltaY < 0) setEngaged(false, "wheel-up");
+    if (deltaY < 0) wheelUpPending = true;
   }
 
   function setTouch(v) { touchActive = v; }
@@ -156,10 +181,36 @@ export function createScrollFollow({
     record(v ? "activate" : "deactivate");
   }
 
+  // Capture the follow state across an overlay covering the transcript so
+  // restore() can put the reader back exactly where they were.
+  function snapshot() {
+    return { engaged, top: $chat.scrollTop };
+  }
+
+  // After an overlay closes: an engaged reader (at the bottom) wants the end;
+  // a disengaged reader keeps their place. Writes synchronously (not next
+  // frame): the overlay manager may have queued a scroll event that would
+  // otherwise land first and look like a user scroll.
+  function restore(snap) {
+    if (!snap) return;
+    if (snap.engaged) {
+      setEngaged(true, "restore-engaged");
+      lastAutoScrollAt = now();
+      $chat.scrollTop = $chat.scrollHeight;
+      record("auto-scroll", { reason: "restore-engaged" });
+      return;
+    }
+    // An overlay that hid the transcript momentarily can look "at bottom"
+    // (collapsed height); re-assert the reader's disengaged state.
+    setEngaged(false, "restore-disengaged");
+    $chat.scrollTop = Math.min(snap.top, Math.max(0, $chat.scrollHeight - $chat.clientHeight));
+  }
+
   // Session switch / history reload: reset to the default (engaged at bottom).
   function reset(reason = "reset") {
     touchActive = false;
     dragActive = false;
+    wheelUpPending = false;
     active = true;
     lastAutoScrollAt = -Infinity;
     setEngaged(true, reason);
@@ -178,6 +229,8 @@ export function createScrollFollow({
     setDrag,
     setActive,
     reset,
+    snapshot,
+    restore,
     isEngaged: () => engaged,
     getLog: () => logBuf.slice(),
     disconnect: () => observer.disconnect(),

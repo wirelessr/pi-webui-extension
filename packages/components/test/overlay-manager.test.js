@@ -56,6 +56,23 @@ describe("createOverlayManager", () => {
     assert.equal($chat.scrollTop, 500);
   });
 
+  test("preserves the transcript follow state across an overlay", () => {
+    const { $chat, mgr, makeView } = makeHarness();
+    const calls = [];
+    const keeper = {
+      snapshot: () => ({ engaged: false, top: 500 }),
+      restore: (snap) => calls.push(snap),
+    };
+    mgr.setFollowKeeper(keeper);
+    const a = makeView("a");
+    $chat.scrollTop = 500;
+    mgr.open(a.handle);
+    $chat.scrollTop = 0; // the overlay scrolled the shared pane
+    mgr.closed(a.handle);
+    assert.deepEqual(calls, [{ engaged: false, top: 500 }]);
+    assert.equal($chat.scrollTop, 500);
+  });
+
   test("re-opening the current view is a no-op", () => {
     const { mgr, makeView } = makeHarness();
     const a = makeView("a");
