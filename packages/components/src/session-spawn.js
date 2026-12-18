@@ -62,6 +62,27 @@ export function sessionShellArgv(cmd, deps = {}) {
   return hasZsh ? ["zsh", "-c", `setopt no_multios clobber; ${cmd}`] : ["sh", "-c", cmd];
 }
 
+const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/;
+
+/**
+ * `env K=V ... ` prefix for the pi process of a session command, or "" when
+ * `env` is empty. Values are shQuoted; keys must be plain environment names.
+ * The prefix sits after the pipe, so it applies to pi only (not tail/sed), and
+ * being a command it wins over whatever ~/.zshenv exports.
+ * @param {Record<string,string>} [env]
+ */
+export function spawnEnvPrefix(env) {
+  const entries = Object.entries(env ?? {});
+  if (!entries.length) return "";
+  return `env ${entries
+    .map(([k, v]) => {
+      if (!ENV_KEY.test(k)) throw new Error(`invalid environment variable name: ${k}`);
+      if (typeof v !== "string") throw new Error(`environment variable ${k} must be a string`);
+      return `${k}=${shQuote(v)}`;
+    })
+    .join(" ")} `;
+}
+
 /**
  * Build the shell command string for spawning a brand-new pi session. POSIX
  * syntax; it runs through sessionShellArgv, so zsh executes it too (with
@@ -70,11 +91,12 @@ export function sessionShellArgv(cmd, deps = {}) {
  * @param {string} opts.logFile — shared stderr log file path
  * @param {number} [opts.port] — port for the default log prefix (`[<port>]`)
  * @param {string} [opts.prefix] — explicit log-line prefix, overrides port
+ * @param {Record<string,string>} [opts.env] — extra environment for this pi process only
  * @returns {string} shell command string
  */
-export function buildSpawnCommand({ logFile, port, prefix }) {
+export function buildSpawnCommand({ logFile, port, prefix, env }) {
   const p = prefix || (port != null ? `[${port}]` : "[new]");
-  return `tail -f /dev/null | pi --mode rpc 2>&1 1>/dev/null | sed -u "s/^/${p} /" >> ${shQuote(logFile)}`;
+  return `tail -f /dev/null | ${spawnEnvPrefix(env)}pi --mode rpc 2>&1 1>/dev/null | sed -u "s/^/${p} /" >> ${shQuote(logFile)}`;
 }
 
 /**
@@ -87,11 +109,12 @@ export function buildSpawnCommand({ logFile, port, prefix }) {
  * @param {string} [opts.name] — optional display name
  * @param {string} opts.logFile — stderr log file path
  * @param {string} [opts.prefix] — log-line prefix (default `[new]`)
+ * @param {Record<string,string>} [opts.env] — extra environment for this pi process only
  * @returns {string} shell command string
  */
-export function buildOpenSessionCommand({ sessionId, name, logFile, prefix = "[new]" }) {
+export function buildOpenSessionCommand({ sessionId, name, logFile, prefix = "[new]", env }) {
   const nameArg = name ? ` --name ${shQuote(name)}` : "";
-  return `tail -f /dev/null | pi --mode rpc${nameArg} --session ${shQuote(sessionId)} 2>&1 1>/dev/null | sed -u "s/^/${prefix} /" >> ${shQuote(logFile)}`;
+  return `tail -f /dev/null | ${spawnEnvPrefix(env)}pi --mode rpc${nameArg} --session ${shQuote(sessionId)} 2>&1 1>/dev/null | sed -u "s/^/${prefix} /" >> ${shQuote(logFile)}`;
 }
 
 /**
@@ -106,11 +129,12 @@ export function buildOpenSessionCommand({ sessionId, name, logFile, prefix = "[n
  * @param {string} [opts.name] — optional display name for the clone
  * @param {string} opts.logFile — stderr log file path
  * @param {string} [opts.prefix] — log-line prefix (default `[new]`)
+ * @param {Record<string,string>} [opts.env] — extra environment for this pi process only
  * @returns {string} shell command string
  */
-export function buildForkSessionCommand({ sessionId, name, logFile, prefix = "[new]" }) {
+export function buildForkSessionCommand({ sessionId, name, logFile, prefix = "[new]", env }) {
   const nameArg = name ? ` --name ${shQuote(name)}` : "";
-  return `tail -f /dev/null | pi --mode rpc${nameArg} --fork ${shQuote(sessionId)} 2>&1 1>/dev/null | sed -u "s/^/${prefix} /" >> ${shQuote(logFile)}`;
+  return `tail -f /dev/null | ${spawnEnvPrefix(env)}pi --mode rpc${nameArg} --fork ${shQuote(sessionId)} 2>&1 1>/dev/null | sed -u "s/^/${prefix} /" >> ${shQuote(logFile)}`;
 }
 
 // zsh (not sh) so every run reads ~/.zshenv and gets credentials fresh from the

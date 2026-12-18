@@ -80,9 +80,9 @@ export function workerCwd({ cwd, labels, reposRoot, workCwd, dirExists }) {
   return workCwd;
 }
 
-async function createSession(deps, ctx, { cwd, name }) {
+async function createSession(deps, ctx, { cwd, name, env }) {
   ctx.check();
-  const { pid } = await deps.client.newSession(cwd);
+  const { pid } = await deps.client.newSession(cwd, env);
   // Correlate by the returned pid: it equals the discovery `pid` (Phase 0 P2).
   const s = await waitForSession(deps, ctx, OPEN_WAIT_MS, (list) => list.find((x) => x.pid === pid));
   if (!s) throw new DispatchError("session_start_timeout", { pid });
@@ -97,7 +97,7 @@ async function createSession(deps, ctx, { cwd, name }) {
  * back (`transitioning`). Never creates.
  * @returns {Promise<{action: "sent"|"reopened", session: object}>}
  */
-async function reopenOrWait(deps, ctx, { sessionId, fileBase, hasFile }) {
+async function reopenOrWait(deps, ctx, { sessionId, fileBase, hasFile, env }) {
   ctx.check();
   const waitBack = async () => {
     const s = await waitForSession(deps, ctx, TRANSITION_WAIT_MS, (list) => list.find((x) => x.sessionId === sessionId));
@@ -109,7 +109,7 @@ async function reopenOrWait(deps, ctx, { sessionId, fileBase, hasFile }) {
   if (!hasFile) throw new DispatchError("session_not_found", { sessionId });
   if (d.discovery?.state === "ok" && deps.claim(sessionId, d.discovery.raw) !== "claimed") return waitBack();
   ctx.check();
-  await deps.client.openSession(sessionId);
+  await deps.client.openSession(sessionId, env);
   const s = await waitForSession(deps, ctx, OPEN_WAIT_MS, (list) => list.find((x) => x.sessionId === sessionId));
   if (!s) throw new DispatchError("session_transitioning", { sessionId });
   return { action: "reopened", session: s };
@@ -331,6 +331,9 @@ export function bootstrapMessage({ skillPath, dispatchBin, envPrefix = "" }) {
  * @param {object} deps — as runSend, plus writeFront(front), bootstrapText
  */
 export async function runInitFront(opts, deps) {
+  // The front's own environment (deps.frontEnv, the dispatcher layer's per-front
+  // setting): it is passed on create AND on reopen by id, never to a worker.
+  const env = deps.frontEnv?.();
   const resolved = await deps.lock(async (ctx) => {
     const front = deps.readFront(); // front_json_corrupt propagates: never create a second front
     const list = await deps.client.listSessions();
@@ -346,13 +349,13 @@ export async function runInitFront(opts, deps) {
         // Someone else claimed or rewrote the stale file: it is coming back.
         if (d.discovery?.state === "ok" && deps.claim(id, d.discovery.raw) !== "claimed") return kept();
         ctx.check();
-        await deps.client.openSession(id);
+        await deps.client.openSession(id, env);
         const s = await waitForSession(deps, ctx, OPEN_WAIT_MS, (l) => l.find((x) => x.sessionId === id));
         if (!s) throw new DispatchError("session_transitioning", { sessionId: id });
         return { action: "reopened", sessionId: id, bootstrapped };
       }
     }
-    const s = await createSession(deps, ctx, { cwd: opts.cwd, name: FRONT_NAME });
+    const s = await createSession(deps, ctx, { cwd: opts.cwd, name: FRONT_NAME, env });
     deps.writeFront({ sessionId: s.sessionId, bootstrapped: !opts.bootstrap });
     return { action: "created", sessionId: s.sessionId, bootstrapped: !opts.bootstrap };
   });

@@ -52,13 +52,13 @@ export function createHubClient({ baseUrl, fetch: doFetch = globalThis.fetch, ti
       return Array.isArray(list) ? list : [];
     },
     /** @returns {Promise<{pid: number}>} */
-    async newSession(cwd) {
-      const data = await call("POST", "/api/new-session", cwd ? { cwd } : {});
+    async newSession(cwd, env) {
+      const data = await call("POST", "/api/new-session", { ...(cwd ? { cwd } : {}), ...(env ? { env } : {}) });
       return { pid: data?.pid };
     },
     /** Resume by id only: a name argument would rewrite the stored name (design F6). */
-    async openSession(sessionId) {
-      const data = await call("POST", "/api/open-session", { sessionId });
+    async openSession(sessionId, env) {
+      const data = await call("POST", "/api/open-session", env ? { sessionId, env } : { sessionId });
       return { pid: data?.pid };
     },
     renameSession: (sessionId, name) => call("POST", `${s(sessionId)}/api/rename-session`, { name }),

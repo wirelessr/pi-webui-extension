@@ -399,7 +399,7 @@ describe("init-front", () => {
     assert.equal(r.out.delivered, "confirmed");
     assert.deepEqual(
       newSessions().map((c) => c.body),
-      [{}],
+      [{ env: { SCG_HOME: join(e.home, "front-scg") } }],
     );
     const s = e.hub.sessions.get(r.out.sessionId);
     assert.equal(s.sessionName, "dispatcher");
@@ -415,7 +415,7 @@ describe("init-front", () => {
     assert.equal(r.out.delivered, undefined);
     assert.deepEqual(
       newSessions().map((c) => c.body),
-      [{ cwd: "/somewhere" }],
+      [{ cwd: "/somewhere", env: { SCG_HOME: join(e.home, "front-scg") } }],
     );
     assert.deepEqual(front(), { sessionId: r.out.sessionId, bootstrapped: true });
     assert.equal(e.hub.callsTo(/\/api\/steer/).length, 0);
@@ -446,7 +446,7 @@ describe("init-front", () => {
     assert.deepEqual([r.code, r.out.action, r.out.sessionId, r.out.delivered], [0, "reopened", "f2", "confirmed"]);
     assert.deepEqual(
       opens().map((c) => c.body),
-      [{ sessionId: "f2" }],
+      [{ sessionId: "f2", env: { SCG_HOME: join(e.home, "front-scg") } }],
     );
     assert.equal(newSessions().length, 0);
     assert.deepEqual(front(), { sessionId: "f2" });
@@ -718,6 +718,25 @@ describe("a reload wrapper of a never-prompted session (P4 S3': pi starts a new 
       assert.equal(opens().length + newSessions().length, 0);
     });
   }
+});
+
+describe("init-front: the front-only environment (self-consistency-guard off)", () => {
+  test("the front's spawn carries SCG_HOME=<home>/front-scg with scg-mode off; a worker's create carries no env", async () => {
+    const r = await e.run("init-front", "--no-bootstrap");
+    assert.equal(r.code, 0);
+    const body = e.hub.callsTo(/^POST \/api\/new-session/)[0].body;
+    assert.deepEqual(body, { env: { SCG_HOME: join(e.home, "front-scg") } });
+    // a missing scg-mode reads as "on" in the guard, so the file must say off
+    assert.equal(readFileSync(join(e.home, "front-scg", "scg-mode"), "utf8"), "off\n");
+    // a worker created by send gets no env
+    await e.run("send", "--labels", "ENG-1", "--message", "work");
+    const worker = e.hub.callsTo(/^POST \/api\/new-session/)[1];
+    assert.equal("env" in worker.body, false);
+    // and a worker reopened by id gets none either
+    e.hub.sessions.get(r.out.sessionId).live = false;
+    await e.run("send", "--labels", "ENG-2", "--message", "more");
+    assert.ok(e.hub.callsTo(/^POST \/api\/open-session/).every((c) => !c.body.env));
+  });
 });
 
 describe("ls", () => {

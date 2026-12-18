@@ -113,6 +113,16 @@ export function buildDeps(env, io = {}) {
   const prefix = envPrefix(config);
   const spawn = io.spawn ?? nodeSpawn;
   const watchStore = createWatchStore(config.dispatcherHome);
+  // The front-only environment: the self-consistency-guard is turned off for the
+  // front by pointing its SCG_HOME at a dispatcher-owned dir whose scg-mode is
+  // "off" (a missing scg-mode file reads as "on", so the file is written). Workers
+  // are spawned without it. Knowledge of SCG stays here, not in the hub.
+  const frontEnv = () => {
+    const dir = join(config.dispatcherHome, "front-scg");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(join(dir, "scg-mode"), "off\n");
+    return { SCG_HOME: dir };
+  };
   const deps = {
     config,
     env,
@@ -151,6 +161,7 @@ export function buildDeps(env, io = {}) {
     pidAlive: io.pidAlive ?? pidAlive,
     procStart: io.procStart ?? procStart,
     procArgs: io.procArgs ?? procArgs,
+    frontEnv,
     watchEnabled: config.watch,
     deliver: (sessionId, text, extra = {}) =>
       deliver({ client, sessionId, text, now, sleep, pollMs: io.deliverPollMs, ...extra, token: extra.token ?? deps.newToken() }),

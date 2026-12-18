@@ -192,7 +192,7 @@ describe("bin/serve.js, the entry point", () => {
     const creates = hub.calls.slice(before).filter((c) => c.method === "POST" && c.url === "/api/new-session");
     assert.deepEqual(
       creates.map((c) => c.body),
-      [{ cwd: join(base, "front") }],
+      [{ cwd: join(base, "front"), env: { SCG_HOME: join(state, "front-scg") } }],
     );
     assert.deepEqual(
       lines()
