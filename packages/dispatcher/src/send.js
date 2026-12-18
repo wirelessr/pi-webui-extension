@@ -272,8 +272,8 @@ export async function runSend(opts, deps) {
 
 /**
  * label: rename a LIVE worker's labels without delivering a message. The name is read and replaced
- * under dispatch.lock, but a worker's own `report --label` renames outside it, so a rename between
- * the read and the write is lost (last writer wins). An `--add` label another live worker (not the
+ * under dispatch.lock, but a worker's own `report --label` and the watcher's PR-label rename run
+ * outside it, so a rename between the read and the write is lost (last writer wins). An `--add` label another live worker (not the
  * front) already carries is refused with `label_taken` unless `force`.
  * @param {object} opts — {session: string, add: string[], remove: string[], force?: boolean}
  * @param {object} deps — as runSend (client, lock, readFront, now, sleep, pollMs)

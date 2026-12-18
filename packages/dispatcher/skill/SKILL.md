@@ -100,12 +100,12 @@ labels must be Jira keys or `repo#N`; the same label in both lists is a usage er
 {"error":"session_is_front","sessionId":"01a2..."}
 ```
 
-All errors exit 1 and rename nothing. `session_not_live`: dead or unknown (it is never
-reopened; `send --session` reopens it). `label_taken`: another live worker (not the front)
+All errors exit 1 and rename nothing. `session_not_live`: dead, unknown or mid-reload (it is never
+reopened; `send --session` reopens or waits for it). `label_taken`: another live worker (not the front)
 already carries an `--add` label, so routing by it would find two sessions; every taken
 label is listed at once; `--force` adds anyway. The name is read and replaced under the
-dispatch lock, but a worker's own `report --label` renames outside it: a rename that lands
-between the read and the write is lost.
+dispatch lock, but a worker's own `report --label` and the watcher's PR labels rename outside it: a
+rename that lands between the read and the write is lost.
 
 ### Labels after the fact (your standing behavior)
 
@@ -115,7 +115,7 @@ between the read and the write is lost.
    **all** of them with one `label --session <id> --add A,B,C`. Several labels are fine:
    a `send` matches a session that carries every label it is given. Do not ask the user
    which labels to add. If the answer is `label_taken`, run it again without the labels
-   it lists under `taken`, and say in the same reply which labels were skipped and which
+   it lists under `taken` (if none is left, do not run it), and say in the same reply which labels were skipped and which
    session holds them (`--force` only when the user says so).
 3. Labels you do not have to add: the watcher itself adds `repo#N` for a PR the worker
    created with `gh pr create` (listed as `new labels` in the idle notice). It does not

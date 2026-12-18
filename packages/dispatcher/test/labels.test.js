@@ -93,7 +93,8 @@ describe("removeLabelsFromName", () => {
     ["wrapped in parentheses", "fix (ENG-1) now", ["ENG-1"], "fix now"],
     ["owner/repo form and PR URL normalize to the label", "see netSkope/service#9 and https://github.com/o/r/pull/5/ ok", ["service#9", "r#5"], "see and ok"],
     ["emptied name is worker", "ENG-1 ENG-2", ["ENG-1", "ENG-2"], "worker"],
-    ["an empty name emptied of nothing is worker", "", ["ENG-1"], ""],
+    ["a repo that starts with punctuation", ".github#3 fix", [".github#3"], "fix"],
+    ["an empty name has nothing to remove", "", ["ENG-1"], ""],
     ["absent label: the name, trimmed and untouched", "  ENG-1   fix  ", ["ENG-2"], "ENG-1   fix"],
     ["a label that is only part of a longer word stays", "ENG-1/ENG-2 x", ["ENG-1"], "ENG-1/ENG-2 x"],
     ["unknown (null) name", null, ["ENG-1"], ""],
@@ -103,7 +104,7 @@ describe("removeLabelsFromName", () => {
     test(name, () => {
       assert.equal(removeLabelsFromName(current, labels), want);
       // idempotent: a second run changes nothing
-      assert.equal(removeLabelsFromName(want, labels), want || "");
+      assert.equal(removeLabelsFromName(want, labels), want);
     });
   }
   test("the removed labels are gone from labelsInName, the others stay", () => {
