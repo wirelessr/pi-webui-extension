@@ -23,6 +23,7 @@ import {
   isAuthorized,
   normalizeState,
   parseCommand,
+  resolveForwardCommand,
   resultTexts,
   sessionLabel,
   sessionTag,
@@ -299,18 +300,23 @@ async function handleText(text) {
   runTurn(session, text); // not awaited: the poll loop must stay free for /stop
 }
 
-// Not a bot command: if the session has a prompt template (/turbo) or a skill (/wiki ->
-// /skill:wiki) of that name, forward it so pi expands it. Anything else keeps the
-// "Unknown command" reply, so typos and TUI builtins never become a prompt or a steer.
+// Not a bot command: if the session has a prompt template (/turbo), a skill (/wiki ->
+// /skill:wiki), or a bridge-executable builtin (/compact) of that name, forward it so pi or
+// the bridge handles it. A builtin is never steered while busy (the bridge's steer path
+// does not intercept it). Anything else keeps the "Unknown command" reply, so typos and
+// TUI builtins never become a prompt or a steer.
 async function forwardTemplate({ cmd, args }) {
   const session = await currentSession();
   if (!session) return send("No session selected. Use /sessions to pick one or /new to start one.");
-  const { commands } = await hubJson(`/s/${encodeURIComponent(session.sessionId)}/api/commands`);
-  const name = commands.find((c) => c.source === "prompt" && c.name === cmd)
-    ? cmd
-    : commands.find((c) => c.source === "skill" && c.name === `skill:${cmd}`) && `skill:${cmd}`;
-  if (!name) return send(`Unknown command /${cmd}. Try /help.`);
-  return handleText(args ? `/${name} ${args}` : `/${name}`);
+  const id = encodeURIComponent(session.sessionId);
+  const { commands } = await hubJson(`/s/${id}/api/commands`);
+  const target = resolveForwardCommand(commands, cmd);
+  if (!target) return send(`Unknown command /${cmd}. Try /help.`);
+  const text = args ? `/${target.name} ${args}` : `/${target.name}`;
+  if (target.kind !== "builtin") return handleText(text);
+  const busy = inflight.has(session.sessionId) || (await hubJson(`/s/${id}/api/status`)).busy;
+  if (busy) return send(`[${sessionTag(session)}] /${cmd} not sent: session is busy. Wait for the turn to finish or /stop.`);
+  runTurn(session, text); // not awaited: the poll loop must stay free for /stop
 }
 
 // ── Commands ──
@@ -342,7 +348,10 @@ async function withSession(fn) {
 }
 
 const COMMANDS = {
-  start: () => send("Commands: /sessions /new [cwd] /status /stop /rename <name> /kill. Other /name: forwarded if it is a prompt template or skill."),
+  start: () =>
+    send(
+      "Commands: /sessions /new [cwd] /status /stop /rename <name> /kill. Other /name: forwarded if it is a prompt template, a skill, or /compact (not while busy).",
+    ),
   help: () => COMMANDS.start(),
   sessions: showSessions,
   new: (args) => newSession(args),

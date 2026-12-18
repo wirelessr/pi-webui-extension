@@ -7,6 +7,7 @@ import {
   isAuthorized,
   normalizeState,
   parseCommand,
+  resolveForwardCommand,
   resultTexts,
   sessionLabel,
   sessionTag,
@@ -155,6 +156,29 @@ describe("resultTexts", () => {
     },
   ];
   for (const c of cases) test(c.name, () => assert.deepEqual(resultTexts(c.history, CURSOR), c.expected));
+});
+
+describe("resolveForwardCommand", () => {
+  const commands = [
+    { name: "turbo", source: "prompt" },
+    { name: "skill:wiki", source: "skill" },
+    { name: "compact", source: "builtin", executable: true },
+    { name: "model", source: "builtin", executable: false },
+    { name: "tree", source: "builtin" },
+  ];
+  const cases = [
+    { cmd: "turbo", expected: { kind: "template", name: "turbo" } },
+    { cmd: "wiki", expected: { kind: "skill", name: "skill:wiki" } },
+    { cmd: "compact", expected: { kind: "builtin", name: "compact" } },
+    { cmd: "model", expected: null },
+    { cmd: "tree", expected: null },
+    { cmd: "stauts", expected: null },
+    { cmd: "turbo", commands: null, expected: null },
+  ];
+  for (const c of cases) {
+    test(`${c.cmd} (${c.commands === null ? "no list" : "commands"})`, () =>
+      assert.deepEqual(resolveForwardCommand(c.commands === null ? null : commands, c.cmd), c.expected));
+  }
 });
 
 describe("formatDone", () => {

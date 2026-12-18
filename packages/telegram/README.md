@@ -31,8 +31,10 @@ then start again. Run exactly one instance per token (a second poller gets 409).
 - `/sessions` pick a session, `/new [cwd]`, `/status`, `/stop`, `/rename <name>`,
   `/kill` (asks for confirmation).
 - `/<name>` that is not a bot command is forwarded to the session when it
-  matches a prompt template (`/turbo`) or a skill (`/wiki` becomes `/skill:wiki`);
-  anything else replies `Unknown command`. `/skill:<name> ...` goes through as text.
+  matches a prompt template (`/turbo`), a skill (`/wiki` becomes `/skill:wiki`),
+  or a bridge-executable builtin (`/compact [instructions]`; refused while busy,
+  never steered); anything else replies `Unknown command`. `/skill:<name> ...`
+  goes through as text.
 - With exactly one live session and nothing selected, that session is used.
 
 ## Tests

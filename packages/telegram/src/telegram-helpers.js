@@ -104,6 +104,26 @@ export function resultTexts(history, cursorMs) {
 }
 
 /**
+ * Resolve a `/name` that is not a bot command against the session's /api/commands.
+ * A prompt template or a skill is forwarded under its already-expanded name; a
+ * builtin the bridge marks executable (today only /compact) is forwarded as
+ * itself and must never be steered (the bridge's steer path does not intercept
+ * it). Anything else is unknown and stays a local rejection.
+ * @param {Array<{name: string, source: string, executable?: boolean}>} commands
+ * @param {string} cmd — lowercased name without the slash
+ * @returns {{kind: "template"|"skill"|"builtin", name: string} | null}
+ */
+export function resolveForwardCommand(commands, cmd) {
+  const list = Array.isArray(commands) ? commands : [];
+  if (list.some((c) => c.source === "prompt" && c.name === cmd)) return { kind: "template", name: cmd };
+  if (list.some((c) => c.source === "skill" && c.name === `skill:${cmd}`)) return { kind: "skill", name: `skill:${cmd}` };
+  if (list.some((c) => c.source === "builtin" && c.executable === true && c.name === cmd)) {
+    return { kind: "builtin", name: cmd };
+  }
+  return null;
+}
+
+/**
  * Message body for a finished turn (SSE `done` event).
  * @param {{text?: string, toolCalls?: string[]}} done
  * @returns {string}
