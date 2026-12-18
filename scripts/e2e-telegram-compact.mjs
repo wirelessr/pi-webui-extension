@@ -20,9 +20,9 @@
  * Usage: node scripts/e2e-telegram-compact.mjs
  */
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 
 const HOST = "127.0.0.1";
@@ -36,14 +36,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let iso;
 let failed = false;
 const procs = []; // {pid, kill()} — every process we started
-const checks = [];
 const check = (name, ok, detail = "") => {
-  checks.push(ok);
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` ${detail}` : ""}`);
   if (!ok) failed = true;
 };
 
 const sessions = []; // {id, file, pid, port}
+const DEPLOYED_EXT = join(process.env.HOME, ".pi/agent/extensions/pi-webui-extension/index.ts");
+
+const portFree = (port) =>
+  new Promise((resolve) => {
+    const s = createNetServer();
+    s.once("error", () => resolve(false));
+    s.listen(port, HOST, () => s.close(() => resolve(true)));
+  });
+
+process.on("SIGINT", () => {
+  cleanup();
+  process.exit(130);
+});
+process.on("SIGTERM", () => {
+  cleanup();
+  process.exit(143);
+});
 
 function cleanup() {
   for (const s of sessions) {
@@ -212,7 +227,9 @@ async function startSession(id, label) {
   const cwd = join(iso, "work", label);
   mkdirSync(cwd, { recursive: true });
   const file = seedSession(id, cwd);
-  const cmd = `tail -f /dev/null | pi --mode rpc --session '${file}' -e '${join(iso, "fake-ext.mjs")}' --model e2efake/fake 2>&1 1>/dev/null >> '${join(iso, "bridge.log")}'`;
+  // setopt no_multios/clobber: the real session spawn form; without it 2>&1 1>/dev/null
+  // leaks pi's RPC stream into the log (MULTIOS) and >> fails on a missing file (NOCLOBBER).
+  const cmd = `setopt no_multios clobber; tail -f /dev/null | pi --no-extensions -e '${DEPLOYED_EXT}' -e '${join(iso, "fake-ext.mjs")}' --mode rpc --session '${file}' --model e2efake/fake 2>&1 1>/dev/null >> '${join(iso, "bridge.log")}'`;
   const child = spawn("zsh", ["-c", cmd], {
     detached: true,
     stdio: "ignore",
@@ -237,6 +254,10 @@ const bridgeGet = async (s, path) => (await fetch(`http://${HOST}:${s.port}${pat
 
 let debugTg = null;
 async function main() {
+  if (!existsSync(DEPLOYED_EXT)) throw new Error(`deployed extension not found: ${DEPLOYED_EXT}`);
+  for (const port of [HUB_PORT, MODEL_PORT, BRIDGE_BASE_PORT, BRIDGE_BASE_PORT + 1, BRIDGE_BASE_PORT + 2]) {
+    if (!(await portFree(port))) throw new Error(`port ${port} is in use; refusing to start a shadow on it`);
+  }
   iso = mkdtempSync("/tmp/pi-tg-compact.");
   mkdirSync(join(iso, "zdot"), { recursive: true });
   writeFileSync(join(iso, "zdot", ".zshenv"), "");
@@ -305,7 +326,7 @@ async function main() {
   const compactMsg = await until(() => tg.messages(mark).find((m) => /STUB COMPACT SUMMARY/.test(m.params.text ?? "")), "compaction summary in Telegram");
   check("S1 /compact non-busy: summary delivered to Telegram", /STUB COMPACT SUMMARY/.test(compactMsg.params.text));
   await until(() => bridgeLog().split("compaction complete").length - 1 === before + 1, "bridge logs compaction complete");
-  check("S1 /compact non-busy: bridge compacted (deployed extension interception)", true);
+  check("S1 /compact non-busy: bridge compacted (deployed extension interception)", bridgeLog().split("compaction complete").length - 1 === before + 1);
   await until(() => compactionEntries(s1.file).length === 1, "compaction entry in session JSONL");
   check("S1 /compact non-busy: session JSONL has a compaction entry", compactionEntries(s1.file).length === 1);
   const hist1 = await bridgeGet(s1, "/api/history");

@@ -119,12 +119,13 @@ export function resultTexts(history, cursorMs) {
  */
 export function resolveForwardCommand(commands, cmd, bridgeBuiltins = []) {
   const list = Array.isArray(commands) ? commands : [];
-  if (list.some((c) => c.source === "prompt" && c.name === cmd)) return { kind: "template", name: cmd };
-  if (list.some((c) => c.source === "skill" && c.name === `skill:${cmd}`)) return { kind: "skill", name: `skill:${cmd}` };
+  // Builtins first: the bridge's /api/prompt intercepts them before expanding templates.
   if (list.some((c) => c.source === "builtin" && c.executable === true && c.name === cmd)) {
     return { kind: "builtin", name: cmd };
   }
   if (bridgeBuiltins.includes(cmd)) return { kind: "builtin", name: cmd };
+  if (list.some((c) => c.source === "prompt" && c.name === cmd)) return { kind: "template", name: cmd };
+  if (list.some((c) => c.source === "skill" && c.name === `skill:${cmd}`)) return { kind: "skill", name: `skill:${cmd}` };
   return null;
 }
 
