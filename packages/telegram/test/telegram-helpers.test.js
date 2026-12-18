@@ -179,6 +179,15 @@ describe("resolveForwardCommand", () => {
     test(`${c.cmd} (${c.commands === null ? "no list" : "commands"})`, () =>
       assert.deepEqual(resolveForwardCommand(c.commands === null ? null : commands, c.cmd), c.expected));
   }
+  test("a bridge builtin missing from /api/commands resolves by name", () =>
+    assert.deepEqual(
+      resolveForwardCommand([{ name: "turbo", source: "prompt" }], "compact", ["compact"]),
+      { kind: "builtin", name: "compact" },
+    ));
+  test("commands list builtin still resolves without bridgeBuiltins", () =>
+    assert.deepEqual(resolveForwardCommand(commands, "compact"), { kind: "builtin", name: "compact" }));
+  test("bridgeBuiltins do not open arbitrary names", () =>
+    assert.equal(resolveForwardCommand([], "stauts", ["compact"]), null));
 });
 
 describe("formatDone", () => {
