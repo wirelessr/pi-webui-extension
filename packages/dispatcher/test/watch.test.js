@@ -658,6 +658,25 @@ describe("waiting for the worker's self-consistency-guard", () => {
     assert.ok(steers()[0].at >= t0 + 30000, String(steers()[0].at - t0));
   });
 
+  test("a second batch's silent guard turn at the same relative index still gets its confirming read", async () => {
+    set(0, 240000);
+    e.hub.add("w", { history: [user("T1"), say("W1"), guard()] });
+    seed([tok("T1", { index: 0 })]);
+    const r1 = await watch();
+    assert.equal(r1.out.reason, "notified");
+    assert.match(notices()[0], /W1/);
+    rmDone();
+    // Batch 2: a new token, its own silent [self-check] at the same scope-relative index (1); the reply lands after the first evaluation.
+    const w = e.hub.sessions.get("w");
+    w.history.push(user("T2"), say("W2"), guard());
+    const t2 = { at: e.clock.t + 7000, done: false };
+    at(w, t2, (s) => s.history.push(say("R2")));
+    seed([tok("T2", { index: 3 })]);
+    await watch();
+    const second = notices().at(-1);
+    assert.ok(second.includes("\nR2\n") && !second.includes("W2"), JSON.stringify(second));
+  });
+
   test("the full reply command replays only the corrected reply, same as the notice", async () => {
     set(0, 240000);
     const long = "C".repeat(4000);
