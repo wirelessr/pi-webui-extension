@@ -8,7 +8,7 @@
  * untrusted-data fence as a notice, with a fresh token.
  */
 
-import { carriesToken, escapeFence, fenceClose, fenceOpen, joinReplies, turnReplies } from "./transcript.js";
+import { carriesToken, escapeFence, fenceClose, fenceOpen, isSelfCheckEntry, joinReplies, selfCheckScope, turnReplies } from "./transcript.js";
 import { readFrom, scanBack } from "./watch.js";
 
 /**
@@ -38,7 +38,9 @@ async function locate({ client, historyMax }, session, since, hint) {
 export async function runReply({ session, since, index: hint, turns }, deps) {
   const found = await locate(deps, session, since, hint);
   if (!found) return { exitCode: 1, out: { error: "token_not_found", sessionId: session, since } };
-  const replies = turnReplies(found.entries.slice(found.index - found.start + 1)).slice(0, turns);
+  const scope = found.entries.slice(found.index - found.start + 1);
+  // Same scope as the idle notice: after a `[self-check]` nudge only the corrected reply counts.
+  const replies = turnReplies(scope.some(isSelfCheckEntry) ? selfCheckScope(scope) : scope).slice(0, turns);
   if (!replies.length) return { exitCode: 1, out: { error: "no_reply", sessionId: session, since } };
   const token = deps.newToken();
   return { exitCode: 0, out: { raw: [fenceOpen(token), escapeFence(joinReplies(replies)), fenceClose(token)].join("\n") } };

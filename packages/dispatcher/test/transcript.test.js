@@ -10,10 +10,13 @@ import {
   harvestPrLabels,
   idleNotice,
   isReportFrom,
+  isSelfCheckEntry,
   joinReplies,
   lastJsonObject,
   neverReachedNotice,
   safeName,
+  selfCheckScope,
+  selfCheckState,
   timeoutNotice,
   turnReplies,
   volunteeredReport,
@@ -250,5 +253,43 @@ describe("label harvesting", () => {
     ];
     assert.deepEqual(harvestPrLabels(entries), ["service#913"]);
     assert.deepEqual(harvestPrLabels([call("c1", "gh pr create"), { role: "toolResult", toolCallId: "c1", isError: false }]), []);
+  });
+});
+
+describe("the worker's self-consistency-guard state", () => {
+  const user = (token) => ({ role: "user", text: `task\n\n[dispatch-token ${token}]` });
+  const banner = (level, text) => ({ role: "system", banner: true, level, text });
+  const guard = { role: "user", text: "[self-check] 這是自動檢查器的提示\n1. 「all tests pass」：檢查器..." };
+  test("isSelfCheckEntry: a user entry starting with the marker", () => {
+    assert.equal(isSelfCheckEntry(guard), true);
+    assert.equal(isSelfCheckEntry({ role: "user", text: "  [self-check] x" }), true);
+    assert.equal(isSelfCheckEntry(say("[self-check] x")), false);
+    assert.equal(isSelfCheckEntry({ role: "user", text: "see [self-check] below" }), false);
+    assert.equal(isSelfCheckEntry({ role: "user" }), false);
+  });
+  test("selfCheckState: none, checking, awaiting-nudge, done, corrected", () => {
+    assert.equal(selfCheckState([user("T1"), say("x")]), "none");
+    assert.equal(selfCheckState(undefined), "none");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("grey", "checking")]), "checking");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("grey", "checking 2 claim(s)")]), "checking");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("red", "contradiction found, nudge sent: a / b")]), "awaiting-nudge");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("red", "claim without support, nudge sent: a")]), "awaiting-nudge");
+    assert.equal(selfCheckState([user("T1"), say("x"), guard]), "awaiting-nudge");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("yellow", "verified, no unsupported or contradicted sentence found")]), "done");
+    assert.equal(selfCheckState([user("T1"), say("x"), banner("yellow", "verified, doubt not provable (not nudged)")]), "done");
+    assert.equal(selfCheckState([user("T1"), say("wrong"), banner("grey", "checking"), banner("red", "contradiction found, nudge sent: a"), guard, say("right")]), "corrected");
+  });
+  test("selfCheckScope: entries after the last [self-check] nudge, unchanged otherwise", () => {
+    const xs = [user("T1"), say("wrong"), guard, say("right")];
+    assert.deepEqual(selfCheckScope(xs), [say("right")]);
+    const plain = [user("T1"), say("x")];
+    assert.equal(selfCheckScope(plain), plain);
+    assert.deepEqual(selfCheckScope([]), []);
+    assert.deepEqual(selfCheckScope([user("T1"), say("a"), guard, say("b"), guard, say("c")]), [say("c")]);
+  });
+  test("idleNotice: the self-check note sits outside the fence, before it", () => {
+    const n = idleNotice({ workerId: "w", name: "ENG-1 x", interrupted: false, reply: "right", selfCheck: true, watchToken: "WT" });
+    assert.equal(n, "[dispatcher idle] worker w (labels: ENG-1) finished its turn.\nits self-check corrected the reply: the earlier text was replaced, the corrected reply follows.\n" + FENCE_OPEN + "\nname: ENG-1 x\nright\n" + FENCE_CLOSE + "\n[watch-token WT]");
+    assert.ok(!idleNotice({ workerId: "w", name: "x", interrupted: false, reply: "r", watchToken: "WT" }).includes("self-check"));
   });
 });

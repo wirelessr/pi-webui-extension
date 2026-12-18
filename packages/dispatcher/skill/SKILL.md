@@ -207,7 +207,11 @@ new labels: service#107231
   before it. `finished its turn, interrupted` means the turn ended on an
   error or without a final answer: say so. If the reply is a question for the user,
   put it to the user and send the answer back with
-  `send --session <that id> --message "<answer>"`.
+  `send --session <that id> --message "<answer>"`. The watcher waits for the worker's
+  self-check (the self-consistency-guard extension) to settle before sending this
+  notice: when the check corrected the reply, the notice says `its self-check
+  corrected the reply` and the fence holds only the corrected text, which is what you
+  relay (never the worker's earlier, pre-check wording).
 - A long reply is cut inside the fence (its first third, `[... N characters omitted ...]`,
   then its last two thirds). A `full reply: <command>` line right after the closing
   marker `END WORKER REPLY <token>>>` gives the command for the whole reply: run it
@@ -268,5 +272,10 @@ to report, and that report is then the only way back.
   announced. When the user asks about such a worker, check its history.
 - A `[dispatcher ended]` notice carries the last reply the watcher had read, often
   none: read the worker's history for more.
+- The idle notice waits out the worker's self-check: every worker pays a start
+  window (`PI_DISPATCHER_WATCH_SCG_START_MS`, 15 s by default, 0 turns it off) for a
+  guard banner to appear, and one whose guard is checking waits until the check
+  concludes (capped by `PI_DISPATCHER_WATCH_SCG_WAIT_MS`, 240 s). A slow notice
+  therefore is not a stuck worker; do not poll it (rule 3).
 - A session the user created by hand matches only if its name carries the label
   (auto-name or a manual rename).

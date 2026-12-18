@@ -14,6 +14,8 @@ import {
   WATCH_MAX_MS,
   WATCH_POLL_MS,
   WATCH_REPLY_MAX_CHARS,
+  WATCH_SCG_START_MS,
+  WATCH_SCG_WAIT_MS,
   WATCH_SETTLE_MS,
   WATCH_START_GRACE_MS,
 } from "./watch.js";
@@ -29,6 +31,8 @@ export function loadConfig(env = process.env) {
   const home = env.HOME || homedir();
   const defaultDispatcherHome = join(home, ".pi", "agent", "dispatcher");
   const positive = (v, dflt) => (/^[1-9]\d*$/.test(v ?? "") ? Number(v) : dflt);
+  // A non-negative integer; 0 is a real value here (watchScgStartMs 0 = no start window).
+  const nonNegative = (v, dflt) => (/^(0|[1-9]\d*)$/.test(v ?? "") ? Number(v) : dflt);
   // A positive integer inside [min, max]; anything else (unset, NaN, 0, negative, out of range) is the default.
   const bounded = (v, dflt, min, max) => {
     const n = positive(v, dflt);
@@ -56,6 +60,9 @@ export function loadConfig(env = process.env) {
     watchStartGraceMs: positive(env.PI_DISPATCHER_WATCH_START_GRACE_MS, WATCH_START_GRACE_MS),
     watchHistoryMax: positive(env.PI_DISPATCHER_WATCH_HISTORY_MAX, WATCH_HISTORY_MAX),
     watchReplyMaxChars: positive(env.PI_DISPATCHER_WATCH_REPLY_MAX_CHARS, WATCH_REPLY_MAX_CHARS),
+    // The worker's self-consistency-guard check the watcher waits out before the idle notice.
+    watchScgStartMs: nonNegative(env.PI_DISPATCHER_WATCH_SCG_START_MS, WATCH_SCG_START_MS),
+    watchScgWaitMs: positive(env.PI_DISPATCHER_WATCH_SCG_WAIT_MS, WATCH_SCG_WAIT_MS),
     // Bounds the watcher's own notice deliveries too; send's inline deadline is unchanged.
     watchFrontGoneMs: positive(env.PI_DISPATCHER_WATCH_FRONT_GONE_MS, DELIVER_DEADLINE_MS),
     // The server's front supervisor (impl-plan-supervisor.md); PI_DISPATCHER_SUPERVISE=0 turns it off.

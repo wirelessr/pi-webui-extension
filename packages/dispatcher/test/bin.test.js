@@ -103,6 +103,8 @@ describe("config and env prefix", () => {
       watchStartGraceMs: 10000,
       watchHistoryMax: 4000,
       watchReplyMaxChars: 3000,
+      watchScgStartMs: 15000,
+      watchScgWaitMs: 240000,
       watchFrontGoneMs: 90000,
       supervise: true,
       supervisePollMs: 20000,
