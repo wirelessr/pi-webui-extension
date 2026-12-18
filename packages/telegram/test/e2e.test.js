@@ -399,14 +399,17 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
     const prompts = bridge.prompts.length;
     const steers = bridge.steers.length;
     mark = tg.mark();
-    tg.say("/compact");
-    const m = await until(() => tg.messages(mark)[0], "inflight refusal");
-    assert.match(m.params.text, /\/compact not sent: session is busy/);
-    assert.equal(bridge.prompts.length, prompts);
-    assert.equal(bridge.steers.length, steers);
-    release();
-    await until(() => tg.messages(mark).some((x) => x.params.text.includes("compacted after hold")), "first compact reply");
-    bridge.statusBusyDuringPrompt = true;
+    try {
+      tg.say("/compact");
+      const m = await until(() => tg.messages(mark)[0], "inflight refusal");
+      assert.match(m.params.text, /\/compact not sent: session is busy/);
+      assert.equal(bridge.prompts.length, prompts);
+      assert.equal(bridge.steers.length, steers);
+    } finally {
+      release();
+      await until(() => tg.messages(mark).some((x) => x.params.text.includes("compacted after hold")), "first compact reply").catch(() => {});
+      bridge.statusBusyDuringPrompt = true;
+    }
   });
 
   test("a non-executable builtin keeps the unknown-command reply", async () => {

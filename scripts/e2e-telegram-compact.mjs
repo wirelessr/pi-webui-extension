@@ -60,7 +60,7 @@ process.on("SIGTERM", () => {
   process.exit(143);
 });
 
-function cleanup() {
+function cleanup({ removeIso = !process.env.KEEP_ISO } = {}) {
   for (const s of sessions) {
     try {
       process.kill(-s.pid, "SIGKILL");
@@ -72,6 +72,11 @@ function cleanup() {
     } catch {}
     try {
       p.kill("SIGKILL");
+    } catch {}
+  }
+  if (iso && removeIso) {
+    try {
+      rmSync(iso, { recursive: true, force: true });
     } catch {}
   }
 }
@@ -383,11 +388,6 @@ main()
   })
   .finally(() => {
     cleanup();
-    if (iso && !process.env.KEEP_ISO) {
-      try {
-        rmSync(iso, { recursive: true, force: true });
-      } catch {}
-    }
     console.log(failed ? "RESULT: FAIL" : "RESULT: PASS");
     process.exit(failed ? 1 : 0);
   });
