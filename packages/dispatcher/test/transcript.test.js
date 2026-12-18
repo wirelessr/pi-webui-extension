@@ -296,14 +296,17 @@ describe("the worker's self-consistency-guard state", () => {
     const batch = [user("T1"), say("A"), user("T2"), say("B"), guard, say("B-fixed")];
     assert.deepEqual(selfCheckReplies(batch), { replies: ["A", "B-fixed"], kind: "replaced" });
     assert.deepEqual(selfCheckReplies([user("T1"), say("a"), guard, say("b"), guard, say("c")]), { replies: ["a", "c"], kind: "replaced" });
-    // a later user turn after the nudge turn is not part of the correction: the nudge turn's own reply is what replaced
-    assert.deepEqual(selfCheckReplies([user("T1"), say("A"), guard, say("A2"), user("T3"), say("C")]), { replies: ["A2"], kind: "replaced" });
+    // a later user turn after the nudge turn keeps its own reply, after the replaced one
+    assert.deepEqual(selfCheckReplies([user("T1"), say("A"), guard, say("A2"), user("T3"), say("C")]), { replies: ["A2", "C"], kind: "replaced" });
     assert.equal(selfCheckState([user("T1"), say("A"), guard, say("A2"), user("T3"), say("C")]), "none");
+    // a nudge turn without text, followed by a newer turn whose own check is running: that check is what counts
+    assert.equal(selfCheckState([user("T1"), say("A"), guard, user("T3"), say("C"), { role: "system", banner: true, level: "grey", text: "checking" }]), "checking");
   });
   test("selfCheckReplies: a wait or steered nudge keeps the reply and appends the follow-up; no nudge or no text is plain", () => {
     assert.deepEqual(selfCheckReplies([user("T1"), say("waiting"), waitNudge, say("scheduled")]), { replies: ["waiting", "scheduled"], kind: "followed-up" });
     const steered = { role: "user", text: "[self-check] 這是自動檢查器的提示\n你可能正在處理使用者較新的請求：...不要在其中重貼先前的整份回覆。" };
     assert.deepEqual(selfCheckReplies([user("T1"), say("judged"), user("T2"), say("work"), steered, say("fixed")]), { replies: ["judged", "work", "fixed"], kind: "followed-up" });
+    assert.deepEqual(selfCheckReplies([user("T1"), say("waiting"), waitNudge, say("scheduled"), user("T3"), say("more")]), { replies: ["waiting", "scheduled", "more"], kind: "followed-up" });
     assert.deepEqual(selfCheckReplies([user("T1"), say("plain")]), { replies: ["plain"], kind: "none" });
     assert.deepEqual(selfCheckReplies([user("T1"), say("only"), guard]), { replies: ["only"], kind: "none" });
     assert.deepEqual(selfCheckReplies([user("T1"), say("only"), guard, user("T3"), say("later")]), { replies: ["only", "later"], kind: "none" });
