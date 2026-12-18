@@ -774,3 +774,92 @@ describe("ls", () => {
     );
   });
 });
+
+describe("label (rename a live worker without a message)", () => {
+  const renames = () => e.hub.callsTo(/\/api\/rename-session/);
+  const nameOf = (id) => e.hub.sessions.get(id).sessionName;
+  const turns = (id) => e.hub.sessions.get(id).history.length;
+
+  test("--add adds every label after the leading ones, keeps the title, delivers nothing, and leaves the front alone", async () => {
+    e.writeFront("f");
+    e.hub.add("f", { sessionName: "dispatcher" });
+    e.hub.add("w", { sessionName: "csv export" });
+    const r = await e.run("label", "--session", "w", "--add", "ENG-5,service#9");
+    assert.deepEqual([r.code, r.out], [0, { action: "label", sessionId: "w", name: "ENG-5 service#9 csv export", changed: true }]);
+    assert.equal(nameOf("w"), "ENG-5 service#9 csv export");
+    assert.equal(turns("w"), 0);
+    assert.equal(e.hub.callsTo(/\/s\/w\/api\/(steer|prompt)/).length, 0);
+    assert.equal(nameOf("f"), "dispatcher");
+    // routed by every given label now
+    const ls = await e.run("ls", "--label", "ENG-5,service#9");
+    assert.deepEqual(ls.out.sessions.map((s) => s.sessionId), ["w"]);
+  });
+
+  test("--remove drops labels, also a punctuation-wrapped one; both in one call; an emptied name is worker", async () => {
+    e.hub.add("w", { sessionName: "ENG-1 csv UTF-8, export" });
+    const r = await e.run("label", "--session", "w", "--remove", "UTF-8", "--add", "ENG-2");
+    assert.deepEqual([r.code, r.out.name, r.out.changed], [0, "ENG-1 ENG-2 csv export", true]);
+    e.hub.add("v", { sessionName: "ENG-3" });
+    assert.equal((await e.run("label", "--session", "v", "--remove", "ENG-3")).out.name, "worker");
+  });
+
+  test("a no-op (label already there, label absent) answers changed:false and calls no rename", async () => {
+    e.hub.add("w", { sessionName: "ENG-1 x" });
+    assert.deepEqual((await e.run("label", "--session", "w", "--add", "ENG-1")).out, { action: "label", sessionId: "w", name: "ENG-1 x", changed: false });
+    assert.equal((await e.run("label", "--session", "w", "--remove", "ENG-9")).out.changed, false);
+    e.hub.add("u", { sessionName: "" });
+    assert.equal((await e.run("label", "--session", "u", "--remove", "ENG-9")).out.changed, false);
+    assert.equal(renames().length, 0);
+  });
+
+  test("a label another live worker carries is refused with label_taken (all of them listed, nothing renamed); --force overrides", async () => {
+    e.writeFront("f");
+    e.hub.add("f", { sessionName: "dispatcher" });
+    e.hub.add("w", { sessionName: "work" });
+    e.hub.add("a", { sessionName: "ENG-1 first" });
+    e.hub.add("b", { sessionName: "service#2 second" });
+    const r = await e.run("label", "--session", "w", "--add", "ENG-1,service#2,ENG-3");
+    assert.equal(r.code, 1);
+    assert.equal(r.out.error, "label_taken");
+    assert.deepEqual(r.out.taken.map((t) => [t.label, t.sessions.map((s) => s.sessionId)]), [["ENG-1", ["a"]], ["service#2", ["b"]]]);
+    assert.equal(renames().length, 0);
+    const f = await e.run("label", "--session", "w", "--add", "ENG-1", "--force");
+    assert.deepEqual([f.code, f.out.name], [0, "ENG-1 work"]);
+  });
+
+  test("the front's own name never counts as a holder, and the front is never renamed", async () => {
+    e.writeFront("f");
+    e.hub.add("f", { sessionName: "dispatcher ENG-7" });
+    e.hub.add("w", { sessionName: "work" });
+    assert.equal((await e.run("label", "--session", "w", "--add", "ENG-7")).out.name, "ENG-7 work");
+    assert.deepEqual((await e.run("label", "--session", "f", "--add", "ENG-8")).out, { error: "session_is_front", sessionId: "f" });
+    // a session named like the front is the front even if front.json is gone
+    e.hub.add("g", { sessionName: "dispatcher" });
+    assert.equal((await e.run("label", "--session", "g", "--add", "ENG-8")).out.error, "session_is_front");
+  });
+
+  test("a label the session already carries is not a collision with itself", async () => {
+    e.hub.add("w", { sessionName: "ENG-1 x" });
+    assert.equal((await e.run("label", "--session", "w", "--add", "ENG-1")).out.changed, false);
+    e.hub.add("a", { sessionName: "ENG-2 y" });
+    assert.equal((await e.run("label", "--session", "a", "--add", "ENG-2")).out.changed, false);
+  });
+
+  test("a label that cannot be removed (part of a longer word) is label_not_removable and nothing is renamed", async () => {
+    e.hub.add("w", { sessionName: "ENG-1/ENG-2 x" });
+    const r = await e.run("label", "--session", "w", "--remove", "ENG-1");
+    assert.deepEqual([r.code, r.out.error, r.out.labels], [1, "label_not_removable", ["ENG-1"]]);
+    assert.equal(renames().length, 0);
+  });
+
+  test("a dead or unknown session is session_not_live: no reopen, no rename", async () => {
+    e.writeSession("dead", "ENG-4 old");
+    e.hub.add("dead", { live: false, sessionName: "ENG-4 old" });
+    for (const id of ["dead", "ghost"]) {
+      const r = await e.run("label", "--session", id, "--add", "ENG-5");
+      assert.deepEqual([r.code, r.out], [1, { error: "session_not_live", sessionId: id }]);
+    }
+    assert.equal(renames().length, 0);
+    assert.equal(opens().length, 0);
+  });
+});

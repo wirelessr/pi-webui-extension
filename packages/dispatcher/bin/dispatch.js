@@ -10,6 +10,7 @@
  *        --no-watch starts no watcher, as PI_DISPATCHER_WATCH=0 does, and a send whose PI_SESSION_ID is not the front's;
  *        --no-preamble says nothing about watching)
  *   ls [--label A,B]
+ *   label --session ID [--add A,B] [--remove C] [--force]   (rename a live worker's labels; delivers no message)
  *   reply --session ID --since TOKEN [--index N] [--turns N]   (the full reply an idle notice cut; prints the text, fenced)
  *   report [--needs-you "<q>"] [--label A,B] [--summary TEXT | --summary-file F]
  *   _confirm <token> <handoff-file>     (internal: the detached confirmer)
@@ -39,7 +40,7 @@ import { createProbes, pidAlive, procArgs, procStart } from "../src/probes.js";
 import { runReply } from "../src/reply-cmd.js";
 import { runReport } from "../src/report.js";
 import { filteredReaddir, findDeadByLabel, findSessionFileById } from "../src/scan.js";
-import { bootstrapMessage, DispatchError, markBootstrapped, runInitFront, runLs, runSend, sessionFile } from "../src/send.js";
+import { bootstrapMessage, DispatchError, markBootstrapped, runInitFront, runLabel, runLs, runSend, sessionFile } from "../src/send.js";
 import { readFront, StateError, writeFront } from "../src/state.js";
 import { SINCE_RE } from "../src/transcript.js";
 import { runWatcher } from "../src/watch.js";
@@ -70,6 +71,7 @@ const OPTIONS = {
     message: { type: "string" },
   },
   ls: { label: { type: "string" } },
+  label: { session: { type: "string" }, add: { type: "string" }, remove: { type: "string" }, force: { type: "boolean" } },
   reply: { session: { type: "string" }, since: { type: "string" }, index: { type: "string" }, turns: { type: "string" } },
   report: { "needs-you": { type: "string" }, label: { type: "string" }, summary: { type: "string" }, "summary-file": { type: "string" } },
 };
@@ -318,7 +320,7 @@ async function dispatch(cmd, rest, deps) {
     return runWatch(rest[0], deps);
   }
   const options = OPTIONS[cmd];
-  if (!options) throw new UsageError(`unknown command ${cmd ?? "(none)"}; use init-front, send, ls, reply or report`);
+  if (!options) throw new UsageError(`unknown command ${cmd ?? "(none)"}; use init-front, send, ls, label, reply or report`);
   let values;
   try {
     ({ values } = parseArgs({ args: rest, options, allowPositionals: false, strict: true }));
@@ -327,6 +329,15 @@ async function dispatch(cmd, rest, deps) {
   }
   if (cmd === "init-front") return runInitFront({ cwd: values.cwd, bootstrap: !values["no-bootstrap"], keptBootstrap: !values["no-kept-bootstrap"] }, deps);
   if (cmd === "ls") return runLs({ labels: values.label === undefined ? [] : labelsArg(values.label) }, deps);
+  if (cmd === "label") {
+    if (!values.session || !SESSION_ID_RE.test(values.session)) throw new UsageError("label needs --session <session id>");
+    const add = values.add === undefined ? [] : labelsArg(values.add);
+    const remove = values.remove === undefined ? [] : labelsArg(values.remove);
+    if (!add.length && !remove.length) throw new UsageError("label needs --add or --remove with at least one label");
+    const both = add.filter((l) => remove.includes(l));
+    if (both.length) throw new UsageError(`in both --add and --remove: ${both.join(", ")}`);
+    return runLabel({ session: values.session, add, remove, force: !!values.force }, deps);
+  }
   if (cmd === "reply") {
     if (!values.session || !SESSION_ID_RE.test(values.session)) throw new UsageError("reply needs --session <session id>");
     if (!values.since || !SINCE_RE.test(values.since)) throw new UsageError("reply needs --since <dispatch token>");

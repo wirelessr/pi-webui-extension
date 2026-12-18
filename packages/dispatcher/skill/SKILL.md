@@ -33,13 +33,16 @@ file says `node <DISPATCH_BIN>`, substitute that command.
    ambiguous, resolve it to `repo#N` first. Without `--labels` the CLI extracts labels
    from the message text; that is only a fallback, and it wrongly takes things like
    `UTF-8` or `CVE-2024` for labels.
-5. **Unlabeled work goes by session id.** A message about earlier work that has no
-   label must use `send --session <sessionId>`, with the id taken from the earlier
-   `send`, report or `ls` output. A genuinely new task with no label uses
+5. **Unlabeled work goes by session id, until it has labels.** A message about earlier
+   work that has no label must use `send --session <sessionId>`, with the id taken from
+   the earlier `send`, report or `ls` output. A genuinely new task with no label (a
+   Slack permalink, say: it holds no Jira key or `repo#N`) uses
    `--labels "" --title "<title>"` (a short description): the empty `--labels` means
    no labels and no extraction from the message, so text like `UTF-8` in it cannot
    route the task to another session. The CLI refuses it without `--title`. Example:
    `send --labels "" --title "csv export encoding" --message "convert the CSV export to UTF-8"`.
+   When the worker's reply later names Jira keys or PRs, give the worker those labels
+   with `label` (see "Labels after the fact"), so follow-ups route by label.
 6. **State the resolved target in the same reply as you send**: which session (id and
    name) and which labels, so the user can correct you at once.
 7. **Ask only when there are several candidates** (`action: "candidates"`). Show
@@ -80,6 +83,44 @@ With `--label` only the live sessions carrying every given label are listed, and
 none is live the dead sessions whose saved name carries them are listed under
 `"dead"` (they are reopened, with their context, by the next `send` for those labels;
 you, the front, are never among them).
+
+### `label --session ID [--add A,B] [--remove C] [--force]`
+
+Renames a **live** worker's labels without delivering any message (no new turn).
+`--remove` drops the labels (also one wrapped in punctuation, like `UTF-8,`; a name
+emptied becomes `worker`), then `--add` puts every given label after the leading label
+tokens, keeping the title. Nothing to change: `"changed":false`, no rename. The
+labels must be Jira keys or `repo#N`; the same label in both lists is a usage error (2).
+
+```json
+{"action":"label","sessionId":"01b3...","name":"ENG-1 service#9 csv export","changed":true}
+{"error":"session_not_live","sessionId":"01b3..."}
+{"error":"label_taken","sessionId":"01b3...","taken":[{"label":"ENG-1","sessions":[{"sessionId":"01c4...","name":"ENG-1 first","busy":false,"cwd":"/..."}]}]}
+{"error":"label_not_removable","sessionId":"01b3...","labels":["ENG-1"],"name":"ENG-1/ENG-2 x"}
+{"error":"session_is_front","sessionId":"01a2..."}
+```
+
+All errors exit 1 and rename nothing. `session_not_live`: dead or unknown (it is never
+reopened; `send --session` reopens it). `label_taken`: another live worker (not the front)
+already carries an `--add` label, so routing by it would find two sessions; every taken
+label is listed at once; `--force` adds anyway. The name is read and replaced under the
+dispatch lock, but a worker's own `report --label` renames outside it: a rename that lands
+between the read and the write is lost.
+
+### Labels after the fact (your standing behavior)
+
+1. A request with no extractable label is dispatched with `--labels "" --title "<title>"`
+   (rule 5), and you keep that session's id.
+2. When the worker's reply (its idle notice or report) names Jira keys or PRs, append
+   **all** of them with one `label --session <id> --add A,B,C`. Several labels are fine:
+   a `send` matches a session that carries every label it is given. Do not ask the user
+   which labels to add. If the answer is `label_taken`, run it again without the labels
+   it lists under `taken`, and say in the same reply which labels were skipped and which
+   session holds them (`--force` only when the user says so).
+3. Labels you do not have to add: the watcher itself adds `repo#N` for a PR the worker
+   created with `gh pr create` (listed as `new labels` in the idle notice). It does not
+   harvest Jira keys, a Jira ticket the worker created included, nor PRs it only read or
+   mentioned: those are yours to add from the reply.
 
 ### `send [--labels A,B] [--session ID] [--cwd DIR] [--title T] [--no-watch] (--message TEXT | --message-file F)`
 

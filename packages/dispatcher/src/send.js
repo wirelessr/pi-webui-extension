@@ -9,7 +9,7 @@
  * the lock is bounded by the lock's remaining hold time.
  */
 
-import { addLabelsToName, buildName, matchSessions } from "./labels.js";
+import { addLabelsToName, buildName, labelsInName, matchSessions, removeLabelsFromName } from "./labels.js";
 
 export const FRONT_NAME = "dispatcher";
 export const OPEN_WAIT_MS = 60000;
@@ -268,6 +268,40 @@ export async function runSend(opts, deps) {
   if (r.delivered === "queued" && settled === false) startConfirmer();
   if (Number.isInteger(confirmer?.pid)) out.confirmerPid = confirmer.pid;
   return { exitCode: r.delivered === false ? 1 : 0, out };
+}
+
+/**
+ * label: rename a LIVE worker's labels without delivering a message. The name is read and replaced
+ * under dispatch.lock, but a worker's own `report --label` renames outside it, so a rename between
+ * the read and the write is lost (last writer wins). An `--add` label another live worker (not the
+ * front) already carries is refused with `label_taken` unless `force`.
+ * @param {object} opts — {session: string, add: string[], remove: string[], force?: boolean}
+ * @param {object} deps — as runSend (client, lock, readFront, now, sleep, pollMs)
+ */
+export async function runLabel({ session, add, remove, force = false }, deps) {
+  const frontId = frontIdOrNull(deps);
+  return deps.lock(async (ctx) => {
+    const list = await deps.client.listSessions();
+    const target = list.find((s) => s.sessionId === session);
+    if (!target) return { exitCode: 1, out: { error: "session_not_live", sessionId: session } };
+    if (session === frontId || target.sessionName === FRONT_NAME) return { exitCode: 1, out: { error: "session_is_front", sessionId: session } };
+    const current = (target.sessionName ?? "").trim();
+    const removed = removeLabelsFromName(current, remove);
+    const stuck = remove.filter((l) => labelsInName(removed).has(l));
+    if (stuck.length) return { exitCode: 1, out: { error: "label_not_removable", sessionId: session, labels: stuck, name: current } };
+    if (!force) {
+      const others = list.filter((s) => s.sessionId !== session && s.sessionId !== frontId && s.sessionName !== FRONT_NAME);
+      const taken = add.filter((l) => !labelsInName(removed).has(l)).flatMap((label) => {
+        const holders = matchSessions(others, [label]);
+        return holders.length ? [{ label, sessions: holders.map(view) }] : [];
+      });
+      if (taken.length) return { exitCode: 1, out: { error: "label_taken", sessionId: session, taken } };
+    }
+    const next = addLabelsToName(removed, add);
+    if (next === current) return { exitCode: 0, out: { action: "label", sessionId: session, name: current, changed: false } };
+    await renameAndWait(deps, ctx, session, next);
+    return { exitCode: 0, out: { action: "label", sessionId: session, name: next, changed: true } };
+  });
 }
 
 /** The bootstrap message (Deviation 4). */
