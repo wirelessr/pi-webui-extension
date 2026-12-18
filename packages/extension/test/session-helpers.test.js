@@ -261,6 +261,11 @@ describe("recoverStaleSessions", () => {
     assert.deepEqual(deps.calls.claimed, ["w.json"]);
     assert.equal(deps.calls.deleted.length, 0);
     assert.equal(deps.calls.claimed.includes("f.json"), false);
+    // an unrecoverable spawnEnv file (its session file gone) is still deleted, not kept forever
+    const store2 = { "f2.json": { pid: 100, sessionId: "f2", sessionFile: "/gone", spawnEnv: "SCG_HOME" } };
+    const deps2 = mockDeps(store2, { alivePids: [], existingSessionFiles: [] });
+    assert.deepEqual(recoverStaleSessions(deps2), []);
+    assert.deepEqual(deps2.calls.deleted, ["f2.json"]);
   });
 
   test("skips sessions whose process is still alive", () => {
