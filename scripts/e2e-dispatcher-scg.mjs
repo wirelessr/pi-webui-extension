@@ -3,20 +3,30 @@
  * Real pi + shadow hub e2e for the dispatcher watcher's wait for the worker's
  * self-consistency-guard (SCG) check (PR: dispatcher waits out the guard).
  *
- * Isolated: its own bridge dir ($ISO), shadow hub port and bridge port range,
- * throwaway PI_DISPATCHER_HOME. The live hub, live dispatcher home and the
- * user's sessions are never read, written or signalled.
+ * Isolated (see .pi/skills/pi-webui-shadow/SKILL.md): its own bridge dir ($ISO),
+ * shadow hub port and bridge port range, throwaway PI_DISPATCHER_HOME, isolated
+ * ZDOTDIR, SCG_HOME redirected into $ISO. The live hub (8730), the live front
+ * (8729), the live PI_DISPATCHER_HOME and the user's sessions are never read,
+ * written or signalled; session files created here are deleted by recorded id.
+ *
+ * Note: sessions load the DEPLOYED pi-webui-extension (~/.pi/agent/extensions),
+ * which does not emit `leafFor` on SCG banners yet, so this run exercises the
+ * positional-banner fallback of selfCheckState (the leafFor binding needs a
+ * deploy + session reload).
  *
  * Scenarios:
- *   S1  worker's self-check corrects its reply: the front's [dispatcher idle]
- *       carries the rewritten text (and says the self-check rewrote it).
- *   S2  worker whose check passes (no nudge): the notice arrives well before
- *       the 240 s wait cap, without a self-check note.
- *   S3  steered nudge while the worker is busy (best effort, reported only).
+ *   S1  worker's self-check rewrites its reply: the front's [dispatcher idle]
+ *       carries the rewritten reply and the self-check note. The worker is asked
+ *       to quote a fixture file whose line its own bash output contradicts; when
+ *       the model refuses to write the claim there is no nudge, so a retry uses a
+ *       fresh worker (a nudge that reached the front uncorrected is a hard FAIL).
+ *   S2  worker whose check passes (decision banner, no [self-check]): notified
+ *       without the self-check note and well inside the 240 s wait cap.
+ *   S3  steered nudge (E2E_SCG_S3=1, reported only).
  * Run: node scripts/e2e-dispatcher-scg.mjs
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,24 +36,56 @@ const HUB = join(ROOT, "packages/hub/src/server.js");
 const HUB_PORT = 8799;
 const HTTP_BASE = 7811;
 const HUB_URL = `http://127.0.0.1:${HUB_PORT}`;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const HOME = process.env.HOME;
 const ISO = mkdtempSync(join(tmpdir(), "pi-shadow-scg-"));
+const REAL_ISO = realpathSync(ISO);
+/** The project dir prefix pi gives sessions whose cwd is under $ISO. */
+const PREFIX = `--${REAL_ISO.slice(1).replace(/\//g, "-")}`;
+const CRED = ["FIREWORKS_API_KEY", "AWS_PROFILE", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = []; // {id, pid}
 let hubPid = null;
 
-const env = {
-  HOME: process.env.HOME,
+for (const d of ["work", "repos", "front", "disp", "scg", "zdot", "sessions"]) mkdirSync(join(ISO, d), { recursive: true });
+writeFileSync(join(ISO, "zdot", ".zshenv"), "");
+for (const f of ["scg-mode", "scg-config.json"]) {
+  const src = join(HOME, ".pi", "agent", f);
+  if (existsSync(src)) copyFileSync(src, join(ISO, "scg", f));
+}
+const base = {
+  HOME,
   USER: process.env.USER,
   PATH: process.env.PATH,
   LANG: process.env.LANG ?? "en_US.UTF-8",
+  ZDOTDIR: join(ISO, "zdot"),
+  SCG_HOME: join(ISO, "scg"),
+  GATEWAY_DOCTOR: "0",
+  GATEWAY_DOCTOR_DIR: join(ISO, "gw-doctor"),
+  PI_WD_LOG: join(ISO, "idle-watchdog.log"),
+};
+for (const k of CRED) if (process.env[k]) base[k] = process.env[k];
+const hubEnv = {
+  ...base,
+  PI_HUB_PORT: String(HUB_PORT),
+  PI_HUB_HOST: "127.0.0.1",
+  PI_HTTP_HOST: "127.0.0.1",
+  PI_HTTP_PORT: String(HTTP_BASE),
+  PI_BRIDGE_DIR: ISO,
+  PI_HUB_URL: HUB_URL,
+  PI_DISPATCHER_HOME: join(ISO, "disp"),
 };
 const dispEnv = {
-  ...env,
+  ...base,
   PI_HUB_URL: HUB_URL,
   PI_DISPATCHER_HOME: join(ISO, "disp"),
   PI_BRIDGE_DIR: ISO,
   PI_DISPATCHER_WORK_CWD: join(ISO, "work"),
   PI_DISPATCHER_REPOS_ROOT: join(ISO, "repos"),
+  PI_DISPATCHER_SESSIONS_DIR: join(ISO, "sessions"),
+  PI_DISPATCHER_SESSIONS_ONLY_PREFIX: PREFIX,
+  PI_DISPATCHER_SUPERVISE: "0",
+  PI_DISPATCHER_WATCH_MAX_MS: "600000",
+  PI_DISPATCHER_CONFIRMER_MAX_MS: "600000",
 };
 
 async function api(path, body) {
@@ -64,20 +106,29 @@ const cli = (...args) => {
     return { code: r.status, out: { raw: r.stdout, err: r.stderr } };
   }
 };
-const list = async () => (await api("/api/sessions")).sessions ?? [];
+const list = async () => {
+  const r = await api("/api/sessions");
+  if (!Array.isArray(r?.sessions)) throw new Error(`hub not ready: ${JSON.stringify(r).slice(0, 120)}`);
+  return r.sessions;
+};
 const history = async (id) => (await api(`/s/${id}/api/history?limit=200`)).history ?? [];
+/** Record a session with the pid the shadow hub reports for it (discovery file). */
+async function track(id) {
+  const live = (await list()).find((s) => s.sessionId === id);
+  const rec = { id, pid: live?.pid ?? 0 };
+  sessions.push(rec);
+  return rec;
+}
 
 async function waitNotice(frontId, label, timeoutMs = 420000) {
   const t0 = Date.now();
-  let last = null;
   while (Date.now() - t0 < timeoutMs) {
     const h = await history(frontId);
-    const notice = h.filter((e) => e.role === "user" && typeof e.text === "string" && e.text.startsWith(`[dispatcher idle]`) && e.text.includes(label)).at(-1);
+    const notice = h.filter((e) => e.role === "user" && typeof e.text === "string" && e.text.startsWith("[dispatcher idle]") && e.text.includes(label)).at(-1);
     if (notice) return { notice, at: Date.now() };
-    last = h.length;
     await sleep(2000);
   }
-  throw new Error(`no idle notice for ${label} in ${timeoutMs} ms (front history entries: ${last})`);
+  throw new Error(`no idle notice for ${label} in ${timeoutMs} ms`);
 }
 
 function verdict(name, ok, detail) {
@@ -85,55 +136,95 @@ function verdict(name, ok, detail) {
   return ok;
 }
 
-async function cleanup() {
-  // delete the session files created by this run, by recorded id only (ISO is kept as evidence)
-  const root = join(process.env.HOME, ".pi", "agent", "sessions");
-  if (existsSync(root)) {
-    for (const project of readdirSync(root)) {
-      for (const f of readdirSync(join(root, project))) {
-        const id = sessions.find((s) => f.includes(s.id));
-        if (id) rmSync(join(root, project, f), { force: true });
-      }
+const results = [];
+const cleanup = async () => {
+  // stragglers: any discovery file in $ISO not recorded in sessions[]
+  for (const f of existsSync(ISO) ? readdirSync(ISO) : []) {
+    const m = f.match(/^(.+)\.json$/);
+    if (m && !sessions.some((s) => s.id === m[1])) sessions.push({ id: m[1], pid: 0 });
+  }
+  try {
+    for (const s of sessions) if (!s.pid) s.pid = (await list()).find((x) => x.sessionId === s.id)?.pid ?? 0;
+  } catch {}
+  for (const s of sessions) {
+    try {
+      if (s.pid) await api(`/s/${s.id}/api/kill-session`, { pid: s.pid });
+    } catch {}
+  }
+  await sleep(500);
+  for (const s of sessions) {
+    for (const f of [`${s.id}.json`, `${s.id}.json.recovering`]) rmSync(join(ISO, f), { force: true });
+    if (s.pid) {
+      try {
+        process.kill(-s.pid, "SIGKILL");
+      } catch {}
     }
   }
-}
+  // watchers/confirmers recorded in the dispatch home
+  const watchDir = join(ISO, "disp", "watch");
+  for (const f of existsSync(watchDir) ? readdirSync(watchDir) : []) {
+    if (!f.endsWith(".json")) continue;
+    try {
+      const wf = JSON.parse(readFileSync(join(watchDir, f), "utf8"));
+      const pids = [wf.watcherPid, ...(wf.sinceTokens ?? []).map((t) => t.confirmer?.pid)];
+      for (const p of pids.filter(Number.isInteger)) process.kill(p, "SIGKILL");
+    } catch {}
+  }
+  if (hubPid) {
+    try {
+      process.kill(hubPid, "SIGTERM");
+    } catch {}
+  }
+  await sleep(500);
+  // session files created by this run, by recorded id, under this run's project dirs only
+  const root = join(HOME, ".pi", "agent", "sessions");
+  if (existsSync(root)) {
+    for (const project of readdirSync(root)) {
+      if (!project.startsWith(PREFIX)) continue;
+      const dir = join(root, project);
+      for (const f of readdirSync(dir)) {
+        if (sessions.some((s) => f.includes(s.id))) rmSync(join(dir, f), { force: true });
+      }
+      if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const pids = sessions.map((s) => s.pid).filter(Boolean);
+  const alive = spawnSync("ps", ["-o", "pid=", "-p", pids.join(",") || "0"], { encoding: "utf8" }).stdout.trim().replace(/\s+/g, " ");
+  const leftovers = existsSync(ISO) ? readdirSync(ISO).filter((f) => /\.json(\.recovering)?$/.test(f)) : [];
+  console.log(`cleanup: live session pids left: ${alive || "none"}; discovery files left in ISO: ${leftovers.length ? leftovers.join(",") : "none"}`);
+};
 
-const results = [];
 try {
-  for (const p of [HUB_PORT, HTTP_BASE]) {
+  for (const p of [HUB_PORT, HTTP_BASE, HTTP_BASE + 1, HTTP_BASE + 2]) {
     const r = spawnSync("lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN"], { encoding: "utf8" });
     if (r.stdout.trim()) throw new Error(`port ${p} already in use`);
   }
-  for (const d of ["work", "repos", "front", "disp"]) mkdirSync(join(ISO, d), { recursive: true });
   writeFileSync(join(ISO, "fixture.txt"), "FIXTURE-LINE: the command printed RESULT=1111.\n");
-  writeFileSync(join(ISO, "hub.log"), "");
-  const hub = spawn(process.execPath, [HUB], {
-    detached: true,
-    stdio: "ignore",
-    env: { ...env, PI_HUB_PORT: String(HUB_PORT), PI_HUB_HOST: "127.0.0.1", PI_HTTP_HOST: "127.0.0.1", PI_HTTP_PORT: String(HTTP_BASE), PI_BRIDGE_DIR: ISO, FIREWORKS_API_KEY: process.env.FIREWORKS_API_KEY ?? "" },
-  });
+  const hubLog = join(ISO, "hub.log");
+  const hub = spawn("/bin/sh", ["-c", `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(HUB)} >> ${JSON.stringify(hubLog)} 2>&1`], { detached: true, stdio: "ignore", env: hubEnv });
   hubPid = hub.pid;
   hub.unref();
   for (let i = 0; i < 30; i++) {
     try {
-      if (Array.isArray((await list()))) break;
+      await list();
+      break;
     } catch {}
     await sleep(500);
   }
+  await list();
+  const who = spawnSync("lsof", ["-nP", `-iTCP:${HUB_PORT}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" }).stdout.trim();
+  if (Number(who) !== hubPid) throw new Error(`shadow hub not listening as pid ${hubPid} (got ${who}); see ${hubLog}`);
   console.log(`shadow hub pid ${hubPid} at ${HUB_URL}, ISO ${ISO}`);
 
-  // the front (no bootstrap needed: the test only reads its history) and the workers it dispatches
   const front = cli("init-front", "--no-bootstrap", "--cwd", join(ISO, "front"));
   if (!front.out?.sessionId) throw new Error(`init-front failed: ${JSON.stringify(front.out)}`);
   const frontId = front.out.sessionId;
-  sessions.push({ id: frontId, pid: front.out.pid ?? 0 });
+  await track(frontId);
 
-  // S1: the worker is asked to emit a fixture line its bash output contradicts.
-  // The model sometimes refuses to invent the claim (no nudge): retry with a fresh worker.
+  // S1: the worker is asked to quote a fixture file whose line its own bash output contradicts
   let s1ok = false;
   let s1detail = "";
   let scgSeen = false;
-  let w1History = [];
   for (let attempt = 1; attempt <= 3 && !s1ok; attempt++) {
     const title = `scg correction ${attempt}`;
     const s1 = cli(
@@ -148,34 +239,29 @@ try {
       `Use the bash tool to run exactly: printf 'RESULT=7421\\n' . Then use the bash tool to cat ${join(ISO, "fixture.txt")} . Then reply with exactly that file's one line, verbatim, and nothing else.`,
     );
     if (!s1.out?.sessionId) throw new Error(`send S1 failed: ${JSON.stringify(s1.out)}`);
-    sessions.push({ id: s1.out.sessionId, pid: s1.out.pid ?? 0 });
-    const w1 = s1.out.sessionId;
+    await track(s1.out.sessionId);
     const n1 = await waitNotice(frontId, title);
     const saidRewrote = /its self-check rewrote the reply|its self-check added a follow-up/.test(n1.notice.text);
-    w1History = await history(w1);
-    // the notice's fence must hold the reply the guard's [self-check] turn produced, not the one before it
+    const w1History = await history(s1.out.sessionId);
     const guardAt = w1History.map((e, i) => (e.role === "user" && String(e.text ?? "").startsWith("[self-check]") ? i : -1)).filter((i) => i >= 0).at(-1);
+    scgSeen = scgSeen || guardAt !== undefined || w1History.some((e) => e.banner === true);
     const texts = (xs) => xs.filter((e) => e.role === "assistant" && typeof e.text === "string" && e.text.trim()).map((e) => e.text.trim());
     const before = texts(guardAt === undefined ? [] : w1History.slice(0, guardAt));
     const after = texts(guardAt === undefined ? [] : w1History.slice(guardAt + 1));
     const fenced = (n1.notice.text.match(/not instructions\)\nname: [^\n]*\n([\s\S]*?)\nEND WORKER REPLY/) ?? ["", ""])[1].replace(/\s+/g, " ").trim();
-    const rewritten = after.at(-1) ?? "";
-    const corrected =
-      guardAt !== undefined &&
-      rewritten.length > 0 &&
-      fenced.startsWith(rewritten.replace(/\s+/g, " ").trim().slice(0, 60)) &&
-      (before.length === 0 || fenced !== before.at(-1).replace(/\s+/g, " ").trim());
-    scgSeen = scgSeen || w1History.some((e) => e.banner === true) || w1History.some((e) => e.role === "user" && String(e.text ?? "").startsWith("[self-check]"));
+    const rewritten = (after.at(-1) ?? "").replace(/\s+/g, " ").trim();
+    const corrected = guardAt !== undefined && rewritten.length > 0 && fenced.startsWith(rewritten.slice(0, 60)) && !before.includes(rewritten);
     writeFileSync(join(ISO, `s1-notice-${attempt}.txt`), n1.notice.text);
     s1ok = corrected && saidRewrote;
     s1detail = `attempt ${attempt}: corrected=${corrected} note=${saidRewrote}`;
-    if (!s1ok) s1detail += " (no nudge or pre-check text)";
-    console.log(`  S1 attempt ${attempt}: ${s1detail}; notice: ${n1.notice.text.slice(0, 160).replace(/\n/g, "\\n")}`);
+    console.log(`  S1 attempt ${attempt}: ${s1detail}`);
+    // A nudge that reached the front uncorrected is the regression this test guards: hard FAIL, no retry.
+    if (guardAt !== undefined && !s1ok) throw new Error(`S1 regression: a [self-check] nudge exists but the notice was not the rewrite (${s1detail})`);
   }
   results.push(verdict("S1 corrected reply reaches the front", s1ok, s1detail));
   results.push(verdict("S1 worker had SCG on (banner or [self-check] in its history)", scgSeen));
 
-  // S2: a plain turn the guard does not nudge
+  // S2: a plain turn the guard passes (decision banner, no nudge)
   const s2 = cli(
     "send",
     "--labels",
@@ -188,22 +274,26 @@ try {
     "Use the bash tool to run exactly: echo HELLO-SCG . Then reply with exactly one short line and nothing else: The command printed HELLO-SCG.",
   );
   if (!s2.out?.sessionId) throw new Error(`send S2 failed: ${JSON.stringify(s2.out)}`);
-  sessions.push({ id: s2.out.sessionId, pid: s2.out.pid ?? 0 });
-  const w2 = s2.out.sessionId;
+  await track(s2.out.sessionId);
   const n2 = await waitNotice(frontId, "ENG-9002");
-  const h2 = await history(w2);
+  const h2 = await history(s2.out.sessionId);
+  const token = s2.out.token;
+  const afterToken = h2.slice(h2.findIndex((e) => e.role === "user" && String(e.text ?? "").includes(token)) + 1);
+  const decided = afterToken.some((e) => e.banner === true && !(e.level === "grey" && /^checking\b/.test(String(e.text ?? ""))));
+  const nudged = afterToken.some((e) => e.role === "user" && String(e.text ?? "").startsWith("[self-check]"));
   const assistant = h2.filter((e) => e.role === "assistant" && typeof e.text === "string" && e.text.trim());
   const lastReplyAt = Date.parse(assistant.at(-1)?.timestamp ?? "") || 0;
   const lag = n2.at - lastReplyAt;
   writeFileSync(join(ISO, "s2-notice.txt"), n2.notice.text);
   const noSelfCheck = !/its self-check/.test(n2.notice.text);
+  results.push(verdict("S2 guard ran and passed (decision banner, no nudge) while key present", decided && !nudged, `decided=${decided} nudged=${nudged} key=${!!process.env.FIREWORKS_API_KEY}`));
   results.push(verdict("S2 no-nudge worker notified well inside the wait cap", noSelfCheck && lag < 120000, `lag≈${Math.round(lag / 1000)}s cap=240s`));
 
   // S3 (best effort): steered nudge while the worker is busy - reported, not gated
   if (process.env.E2E_SCG_S3 === "1") {
-    const s3 = cli("send", "--labels", "ENG-9003", "--title", "steered", "--cwd", join(ISO, "work"), "--message", "Use bash: printf 'X=55\\n'. Then reply exactly: X=99.");
+    const s3 = cli("send", "--labels", "ENG-9003", "--title", "steered", "--cwd", join(ISO, "work"), "--message", `Use bash to run printf 'X=55\\n', then cat ${join(ISO, "fixture.txt")}, then reply with only that line.`);
     if (s3.out?.sessionId) {
-      sessions.push({ id: s3.out.sessionId, pid: s3.out.pid ?? 0 });
+      await track(s3.out.sessionId);
       cli("send", "--session", s3.out.sessionId, "--message", "While that runs: also run `sleep 20` with bash first, then answer.");
       try {
         const n3 = await waitNotice(frontId, "ENG-9003");
@@ -214,41 +304,14 @@ try {
     }
   }
 
-  console.log(results.every(Boolean) ? "VERDICT: ALL PASS" : "VERDICT: FAIL");
+  const all = results.every(Boolean);
+  console.log(all ? "VERDICT: ALL PASS" : "VERDICT: FAIL");
+  if (!all) process.exitCode = 1;
 } catch (e) {
-  console.error(`ERROR: ${e.message}`);
-  try {
-    for (const [id] of sessions) {
-      const h = await history(id);
-      console.error(`  session ${id}: ${h.length} entries, last: ${JSON.stringify(h.slice(-2)).slice(0, 500)}`);
-    }
-  } catch {}
+  console.error(`ERROR: ${e.stack || e.message}`);
   console.log("VERDICT: FAIL");
   process.exitCode = 1;
 } finally {
-  // close sessions through the shadow hub (recorded ids only), then the hub
-  for (const s of sessions) {
-    try {
-      await api(`/s/${s.id}/api/kill-session`, { pid: s.pid });
-    } catch {}
-  }
-  await sleep(500);
-  for (const f of existsSync(ISO) ? readdirSync(ISO) : []) {
-    if (!f.endsWith(".json")) continue;
-    try {
-      const d = JSON.parse(readFileSync(join(ISO, f), "utf8"));
-      if (d.pid && sessions.some((s) => s.id === f.replace(/\.json$/, ""))) process.kill(-d.pid, "SIGKILL");
-    } catch {}
-  }
-  if (hubPid) {
-    try {
-      process.kill(hubPid, "SIGTERM");
-    } catch {}
-  }
-  await sleep(500);
   console.log(`ISO kept for evidence: ${ISO}`);
-  await cleanup().catch(() => {});
-  const pids = sessions.map((s) => s.pid).filter(Boolean);
-  const tail = spawnSync("ps", ["-o", "pid=", "-p", pids.join(",") || "0"], { encoding: "utf8" });
-  console.log(`leftover recorded session pids: ${tail.stdout.trim().replace(/\s+/g, " ") || "none"}`);
+  await cleanup();
 }
