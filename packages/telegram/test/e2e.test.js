@@ -125,13 +125,14 @@ function createStubBridge() {
     kills: [],
     history: [],
     statusHits: 0,
+    statusBusyDuringPrompt: true, // false hides a /api/prompt turn from /api/status
     script: null, // (emit) => Promise<void>, set per test
   };
   s.server = createServer(async (req, res) => {
     const path = req.url.split("?")[0];
     if (path === "/api/status") {
       s.statusHits++;
-      return sendJson(res, { busy: s.busy, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
+      return sendJson(res, { busy: s.busy && s.statusBusyDuringPrompt !== false, model: "stub/model", cwd: "/work/proj", context: { percent: 12.4 } });
     }
     if (path === "/api/history") return sendJson(res, { history: s.history });
     if (path === "/api/commands")
@@ -382,6 +383,8 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
   });
 
   test("/compact is refused while a telegram turn is still in flight", async () => {
+    // /api/status reports idle during the prompt, so only the bot's inflight set can refuse.
+    bridge.statusBusyDuringPrompt = false;
     let release;
     const gate = new Promise((r) => {
       release = r;
@@ -403,6 +406,7 @@ describe("telegram bot e2e (real bot + real hub, mock Telegram, stub bridge)", (
     assert.equal(bridge.steers.length, steers);
     release();
     await until(() => tg.messages(mark).some((x) => x.params.text.includes("compacted after hold")), "first compact reply");
+    bridge.statusBusyDuringPrompt = true;
   });
 
   test("a non-executable builtin keeps the unknown-command reply", async () => {
