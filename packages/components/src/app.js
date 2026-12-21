@@ -32,6 +32,7 @@ import { formatStats } from "./utils.js";
 
   const $app = document.getElementById("app");
   const $messages = document.getElementById("messages");
+  let lastHistoryRev = null; // historyRev the page has already rendered (avoids a redundant rebuild after its own done)
   const $chat = document.getElementById("chat");
   const $scrollBottom = document.getElementById("scroll-bottom");
   const $input = document.getElementById("message-input");
@@ -345,6 +346,7 @@ import { formatStats } from "./utils.js";
         // this prompt is still streaming echoes back here, not via onStreamEvent).
         sendPromptStreamFn: (msg, onEvent) => sendPromptStream(msg, (event) => {
           if (event.type === "user_message" && typeof event.text === "string") removePendingSteerOnEcho(event.text);
+          if (event.type === "done" && typeof event.historyRev === "number" && lastHistoryRev === event.prevHistoryRev) lastHistoryRev = event.historyRev;
           onEvent(event);
         }),
         getHistoryFn: getHistoryPage,
@@ -502,6 +504,7 @@ import { formatStats } from "./utils.js";
       input.setStreaming(false);
       setBusy(false);
       if (event.type === "done") {
+        if (typeof event.historyRev === "number" && lastHistoryRev === event.prevHistoryRev) lastHistoryRev = event.historyRev;
         notifyAgentDone();
         getHistoryPage().then((data) => {
           if (data.history && data.history.length > 0) {
@@ -542,7 +545,6 @@ import { formatStats } from "./utils.js";
   init();
 
   // Periodic status poll — detects auto-name changes and other updates
-  let lastHistoryRev = null;
   setInterval(async () => {
     try {
       const status = await getStatus();

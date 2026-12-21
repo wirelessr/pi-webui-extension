@@ -79,6 +79,7 @@ import { formatStats } from "/utils.js";
   let activeStreaming = false; // a live stream is feeding the active header (so the poll must not override it)
   let streamStuckTicks = 0; // consecutive polls where we think we're streaming but the bridge is idle
   let activePromptAbort = null; // AbortController for the active session's outgoing /api/prompt stream
+  let lastHistoryRev = { id: null, rev: null }; // historyRev last rendered for the active session
 
   let toolsExpanded = localStorage.getItem("pi-hub-tools-expanded") === "true";
   // Per-type default expansion: which node types (tool name, or "thinking")
@@ -402,6 +403,9 @@ import { formatStats } from "/utils.js";
         setBusy(false);
         activeStreaming = false;
         if (event.type === "done") {
+          // Adopt the revision only when this stream saw the whole turn (a late
+          // attach starts at a later loop and must let the poll reload).
+          if (typeof event.historyRev === "number" && event.loopCount === loopStarts && lastHistoryRev.id === sessionId && lastHistoryRev.rev === event.prevHistoryRev) lastHistoryRev = { id: sessionId, rev: event.historyRev };
           notifyActiveDone(activeName());
           if (loopStarts > 1 || steerSeen) {
             // Multi-loop turn OR a steer split the stream: the live DOM may
@@ -617,6 +621,7 @@ import { formatStats } from "/utils.js";
       // stream (not makeStreamHandler), so drain its pending chip here too.
       sendPromptStreamFn: (msg, onEvent) => sendPromptStream(msg, (event) => {
         if (event.type === "user_message" && typeof event.text === "string") removePendingSteerOnEcho(id, event.text);
+        if (event.type === "done" && typeof event.historyRev === "number" && lastHistoryRev.id === id && lastHistoryRev.rev === event.prevHistoryRev) lastHistoryRev = { id, rev: event.historyRev };
         onEvent(event);
       }, streamFetch),
       getHistoryFn: () => getHistoryPage(f),
@@ -1287,7 +1292,6 @@ import { formatStats } from "/utils.js";
   setInterval(loadSessions, 3000);
   // An extension appended a banner entry after the stream closed: reload the
   // active session's history when its historyRev changes (idle pages only).
-  let lastHistoryRev = { id: null, rev: null };
   setInterval(async () => {
     const id = activeSessionId;
     if (!id) return;
