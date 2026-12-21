@@ -69,6 +69,9 @@ export default function (pi: ExtensionAPI) {
 	// died on a closed stream — silent, no feedback).
 	let compacting = false;
 	let historyRev = 0;
+	// Counts agent loops in the current turn, so a late-attached page can tell
+	// whether its stream covers the whole turn (adopt) or only its tail (reload).
+	let turnLoops = 0;
 	(pi as any).events?.on?.("scg:status", () => { historyRev++; });
 	// The web-initiated prompt text, captured at the input event and recorded
 	// into the replay buffer at the next agent_start — so a viewer that attaches
@@ -401,7 +404,14 @@ export default function (pi: ExtensionAPI) {
 	// RPC + idle waiters. Called by the lifecycle after the grace window expired
 	// with no continuation (busy/turn-active state is already cleared there).
 	function finalizeTurn(event: any, wasActive: boolean): void {
+		const loopCount = Math.max(1, turnLoops);
+		turnLoops = 0;
 		if (wasActive) {
+			// Every finished turn changes history: bump so idle pages (the hub's
+			// and the dispatcher window's 5s poll) reload it even when another
+			// viewer consumed the done event and no pendingDone was buffered.
+			const prevHistoryRev = historyRev;
+			historyRev++;
 			const messages = event.messages ?? [];
 			const doneEvent = {
 				type: "done",
@@ -410,6 +420,9 @@ export default function (pi: ExtensionAPI) {
 				thinking: helpers.extractThinking(messages),
 				messageCount: messages.length,
 				messages,
+				historyRev,
+				prevHistoryRev,
+				loopCount,
 			};
 
 			let delivered = false;
@@ -462,6 +475,7 @@ export default function (pi: ExtensionAPI) {
 		// re-asserts the turn so the rest of it streams again — the hub sees
 		// isBusy=true on its next poll, re-attaches, and replays the buffer.
 		const { reasserted } = lifecycle.agentStart();
+		turnLoops++;
 		if (reasserted) serverLog("agent_start: re-asserting ourTurnActive (orphaned continuation)");
 		// A fresh loop: the next user message_start is an opening prompt (owned by
 		// pendingUserText below), not a steer, until the assistant starts replying.
