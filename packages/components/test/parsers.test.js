@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  bannerKey,
+  bannerKeysOf,
+  collapseCheckingBanners,
   deferBanners,
   extractSubagentViews,
   historyRevDecision,
   INTERRUPTED_PROBE_LIMIT,
   isBannerEntry,
+  isCheckingBanner,
   isSkillRead,
   isTranscriptInterrupted,
+  isWaitBanner,
   parseSkillBlock,
   parseSkillFrontmatter,
   parseSubagentMessages,
@@ -77,6 +82,113 @@ describe("deferBanners", () => {
     const out = deferBanners(h);
     assert.equal(out.length, h.length);
     assert.deepEqual([...out].sort((x, y) => x.id.localeCompare(y.id)), [...h].sort((x, y) => x.id.localeCompare(y.id)));
+  });
+});
+
+// ── checking-banner collapse ─────────────────────────
+
+describe("isCheckingBanner / isWaitBanner", () => {
+  const ban = (level, text) => ({ role: "system", banner: true, level, text });
+  const cases = [
+    { name: "grey checking", entry: ban("grey", "checking"), checking: true, wait: false },
+    { name: "grey checking with detail", entry: ban("grey", "checking 2 claim(s)"), checking: true, wait: false },
+    { name: "grey checkingX is not a word match", entry: ban("grey", "checkingX"), checking: false, wait: false },
+    { name: "non-grey checking", entry: ban("red", "checking"), checking: false, wait: false },
+    { name: "grey not evaluated", entry: ban("grey", "not evaluated: error"), checking: false, wait: false },
+    { name: "wait promise", entry: ban("red", "promised to wait, no wake-me: nudge sent"), checking: false, wait: true },
+    { name: "wait text mid-line", entry: ban("red", "x promised to wait, no wake-me: y"), checking: false, wait: false },
+    { name: "not a banner", entry: { role: "system", level: "grey", text: "checking" }, checking: false, wait: false },
+    { name: "missing text", entry: { role: "system", banner: true, level: "grey" }, checking: false, wait: false },
+    { name: "null", entry: null, checking: false, wait: false },
+  ];
+  for (const c of cases) {
+    test(c.name, () => {
+      assert.equal(isCheckingBanner(c.entry), c.checking);
+      assert.equal(isWaitBanner(c.entry), c.wait);
+    });
+  }
+});
+
+describe("bannerKey", () => {
+  const cases = [
+    { name: "snapshotId preferred over leafFor", entry: { snapshotId: "s", leafFor: "l" }, expected: "s" },
+    { name: "leafFor when snapshotId null", entry: { snapshotId: null, leafFor: "l" }, expected: "l" },
+    { name: "leafFor when snapshotId missing", entry: { leafFor: "l" }, expected: "l" },
+    { name: "both null", entry: { snapshotId: null, leafFor: null }, expected: null },
+    { name: "both missing", entry: {}, expected: null },
+    { name: "null entry", entry: null, expected: null },
+    { name: "undefined entry", entry: undefined, expected: null },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.equal(bannerKey(c.entry), c.expected));
+  }
+});
+
+const scg = (id, level, text, leafFor, snapshotId) => ({ id, role: "system", banner: true, level, text, leafFor, snapshotId });
+const checking = (id, key) => scg(id, "grey", "checking", key);
+const final = (id, key) => scg(id, "yellow", "verified, no unsupported or contradicted sentence found", key);
+const wait = (id, key) => scg(id, "red", "promised to wait, no wake-me: nudge sent", key);
+const u = (id) => ({ id, role: "user", text: id });
+const a = (id) => ({ id, role: "assistant", text: id });
+
+describe("bannerKeysOf", () => {
+  const cases = [
+    { name: "decision banners only", entries: [checking("c", "K1"), wait("w", "K2"), final("f", "K3"), scg("n", "grey", "not evaluated: error", "K4")], expected: ["K3", "K4"] },
+    { name: "null key skipped", entries: [final("f", null)], expected: [] },
+    { name: "non-banner skipped", entries: [{ ...u("u"), leafFor: "K" }], expected: [] },
+    { name: "snapshotId used as the key", entries: [scg("f", "red", "x", "L", "S")], expected: ["S"] },
+    { name: "non-array", entries: null, expected: [] },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.deepEqual([...bannerKeysOf(c.entries)].sort(), c.expected));
+  }
+});
+
+describe("collapseCheckingBanners", () => {
+  const ids = (h, keys) => collapseCheckingBanners(h, keys).map((e) => e.id);
+  const cases = [
+    { name: "checking + final same leafFor -> final only", history: [u("u1"), a("a1"), checking("c", "L1"), final("f", "L1")], expected: ["u1", "a1", "f"] },
+    { name: "checking alone is kept", history: [u("u1"), a("a1"), checking("c", "L1")], expected: ["u1", "a1", "c"] },
+    { name: "checking + wait same key -> both kept", history: [checking("c", "L1"), wait("w", "L1")], expected: ["c", "w"] },
+    { name: "checking + wait + final -> wait + final", history: [checking("c", "L1"), wait("w", "L1"), final("f", "L1")], expected: ["w", "f"] },
+    { name: "decision + wait -> both kept", history: [final("f", "L1"), wait("w", "L1")], expected: ["f", "w"] },
+    { name: "grey not-evaluated supersedes checking", history: [checking("c", "L1"), scg("n", "grey", "not evaluated: error", "L1")], expected: ["n"] },
+    { name: "checking + checking same key -> both kept", history: [checking("c1", "L1"), checking("c2", "L1")], expected: ["c1", "c2"] },
+    { name: "final before checking does not supersede it", history: [final("f", "L1"), checking("c", "L1")], expected: ["f", "c"] },
+    { name: "different keys untouched", history: [checking("c", "L1"), final("f", "L2")], expected: ["c", "f"] },
+    { name: "null key untouched", history: [checking("c", null), final("f", null)], expected: ["c", "f"] },
+    { name: "non-banner with a matching leafFor untouched", history: [{ ...a("x"), level: "grey", text: "checking", leafFor: "L1" }, final("f", "L1")], expected: ["x", "f"] },
+    {
+      name: "same leafFor, different snapshotId -> both kept",
+      history: [scg("c", "grey", "checking", "L1", "S1"), scg("f", "yellow", "verified", "L1", "S2")],
+      expected: ["c", "f"],
+    },
+    { name: "same snapshotId -> collapsed", history: [scg("c", "grey", "checking", "L1", "S1"), scg("f", "yellow", "verified", "L2", "S1")], expected: ["f"] },
+    { name: "relative order preserved", history: [u("u1"), checking("c1", "L1"), a("a1"), checking("c2", "L2"), u("u2"), final("f1", "L1"), a("a2")], expected: ["u1", "a1", "c2", "u2", "f1", "a2"] },
+    { name: "non-array -> []", history: null, expected: [] },
+  ];
+  for (const c of cases) {
+    test(c.name, () => assert.deepEqual(ids(c.history), c.expected));
+  }
+
+  test("supersededKeys drops a checking banner with no decision in this history", () => {
+    assert.deepEqual(ids([u("u1"), checking("c", "L6"), checking("c2", "L7")], new Set(["L6"])), ["u1", "c2"]);
+  });
+
+  test("supersededKeys does not drop decision or wait banners", () => {
+    assert.deepEqual(ids([final("f", "L6"), wait("w", "L6")], new Set(["L6"])), ["f", "w"]);
+  });
+
+  test("idempotent", () => {
+    const h = [u("u1"), checking("c", "L1"), wait("w", "L1"), final("f", "L1"), checking("c2", "L2"), a("a1")];
+    const once = collapseCheckingBanners(h);
+    assert.deepEqual(collapseCheckingBanners(once), once);
+  });
+
+  test("does not mutate its input", () => {
+    const h = [checking("c", "L1"), final("f", "L1")];
+    collapseCheckingBanners(h);
+    assert.deepEqual(h.map((e) => e.id), ["c", "f"]);
   });
 });
 

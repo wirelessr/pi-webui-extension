@@ -39,6 +39,79 @@ export function isBannerEntry(entry) {
 }
 
 /**
+ * Whether a banner is the guard's grey "checking" line, written when a check
+ * starts and followed by a decision banner for the same turn once it ends.
+ * @param {object} entry
+ * @returns {boolean}
+ */
+export function isCheckingBanner(entry) {
+  return isBannerEntry(entry) && entry.level === "grey" && /^checking\b/.test(String(entry.text ?? ""));
+}
+
+/**
+ * Whether a banner is the guard's wait-promise line. It is written alongside a
+ * check, not as its outcome, so it does not supersede a "checking" banner.
+ * @param {object} entry
+ * @returns {boolean}
+ */
+export function isWaitBanner(entry) {
+  return isBannerEntry(entry) && /^promised to wait, no wake-me:/.test(String(entry.text ?? ""));
+}
+
+/**
+ * The check a banner belongs to: its snapshot id, else the turn it judged, else null.
+ * @param {object} entry
+ * @returns {string|null}
+ */
+export function bannerKey(entry) {
+  return entry?.snapshotId ?? entry?.leafFor ?? null;
+}
+
+// A banner that ends a check: neither its "checking" line nor a wait-promise.
+const isDecisionBanner = (e) => isBannerEntry(e) && !isCheckingBanner(e) && !isWaitBanner(e);
+
+/**
+ * Keys of the banners in `entries` that supersede a "checking" banner of the
+ * same check (decision banners only).
+ * @param {Array<object>} entries
+ * @returns {Set<string>}
+ */
+export function bannerKeysOf(entries) {
+  const keys = new Set();
+  if (!Array.isArray(entries)) return keys;
+  for (const e of entries) {
+    if (!isDecisionBanner(e)) continue;
+    const key = bannerKey(e);
+    if (key != null) keys.add(key);
+  }
+  return keys;
+}
+
+/**
+ * Drop each "checking" banner whose check already has a decision banner, later
+ * in `history` or in `supersededKeys` (decisions seen in a newer page). A
+ * checking banner stays while it is the only line of its check, or while only
+ * a wait-promise banner follows it. Everything else keeps its order. For the
+ * rendered view only; the API keeps every entry.
+ * @param {Array<object>} history
+ * @param {Set<string>} [supersededKeys]
+ * @returns {Array<object>}
+ */
+export function collapseCheckingBanners(history, supersededKeys = new Set()) {
+  if (!Array.isArray(history)) return [];
+  const decided = new Set();
+  const out = [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const e = history[i];
+    const key = isBannerEntry(e) ? bannerKey(e) : null;
+    if (key != null && isCheckingBanner(e) && (decided.has(key) || supersededKeys.has(key))) continue;
+    if (key != null && isDecisionBanner(e)) decided.add(key);
+    out.push(e);
+  }
+  return out.reverse();
+}
+
+/**
  * Reorder banners so none splits an assistant turn. A banner can be persisted
  * between an assistant tool call and its tool result (it is written when the
  * check finishes, possibly while the next run is busy). One that arrives while

@@ -9,7 +9,7 @@ import { extractFilePaths, fileName, isMarkdownPath } from "./artifacts.js";
 import { diffLines } from "./diff.js";
 import { renderMarkdown } from "./markdown.js";
 import { createOverlayManager } from "./overlay-manager.js";
-import { deferBanners, extractSubagentViews, isSkillRead, parseSkillBlock, parseSkillFrontmatter, parseSubagentMessages } from "./parsers.js";
+import { bannerKeysOf, collapseCheckingBanners, deferBanners, extractSubagentViews, isSkillRead, parseSkillBlock, parseSkillFrontmatter, parseSubagentMessages } from "./parsers.js";
 import { createScrollFollow } from "./scroll-follow.js";
 import { createStreamAccumulator } from "./stream-accumulator.js";
 import { doCopy } from "./ui-behaviors.js";
@@ -1056,9 +1056,13 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
       return turnEl;
     };
 
+    // A check's "checking" line is hidden once its decision banner is shown,
+    // here or in a newer page already rendered (load earlier renders older pages).
+    const entries = collapseCheckingBanners(history, seenDecisionKeys);
+    for (const k of bannerKeysOf(entries)) seenDecisionKeys.add(k);
     // Banners (guard status lines) arrive after their turn has closed (see
     // deferBanners), so a banner never ends a turn early and drops its later tool results.
-    for (const entry of deferBanners(history)) {
+    for (const entry of deferBanners(entries)) {
       if (entry.role === "user") {
         closeTurn();
         addMessage("user", entry.text, out);
@@ -1141,6 +1145,9 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
   // Bumped on every full transcript replace so an in-flight "load earlier"
   // (or a session switch mid-fetch) can tell its result is stale.
   let historyGen = 0;
+  // Keys of decision banners in the rendered transcript; cleared on a full
+  // replace, kept across load-earlier so an older page's "checking" collapses.
+  const seenDecisionKeys = new Set();
   // Bumped on every loadHistory/discard, including a deferred one, so an
   // in-flight flush of an older deferred rebuild cannot apply over a newer
   // request while the DOM (and any in-flight load-earlier) stays untouched.
@@ -1208,6 +1215,7 @@ export function createChat({ $messages, $chat, $scrollBottom, isToolsExpanded, i
 
   function applyHistory(history, start = 0) {
     historyGen++; // every full transcript replace invalidates in-flight load-earlier
+    seenDecisionKeys.clear();
     $messages.innerHTML = "";
     $earlier = null;
     const out = document.createDocumentFragment();
