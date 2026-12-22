@@ -105,6 +105,7 @@ export function parseHistoryEntry(obj) {
         claim: obj.data.claim,
         quote: obj.data.quote,
         leafFor: obj.data.leaf_for ?? null,
+        snapshotId: obj.data.snapshot_id ?? null,
       };
     }
     return null;

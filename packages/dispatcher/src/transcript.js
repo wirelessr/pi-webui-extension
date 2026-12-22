@@ -9,7 +9,7 @@
  * toolCallId?, toolName?, isError?}`.
  */
 
-import { isTranscriptInterrupted } from "@wirelessr/pi-webui-components/parsers.js";
+import { isCheckingBanner, isTranscriptInterrupted } from "@wirelessr/pi-webui-components/parsers.js";
 import { labelsInName } from "./labels.js";
 
 export { isTranscriptInterrupted };
@@ -41,7 +41,6 @@ export const isSelfCheckEntry = (e) => e?.role === "user" && typeof e.text === "
 
 /** A scg-status banner: the guard's persisted progress line (bridge helpers parseHistoryEntry sets `banner`). */
 export const isScgBanner = (e) => e?.banner === true;
-const isCheckingBanner = (e) => e?.level === "grey" && /^checking\b/.test(String(e?.text ?? ""));
 const isNudgeSentBanner = (e) => /\bnudge sent\b/.test(String(e?.text ?? ""));
 
 /** The guard's wait nudge and its steered variant both tell the worker not to rewrite the reply. */

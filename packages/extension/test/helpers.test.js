@@ -579,7 +579,13 @@ describe("parseHistoryEntries", () => {
     const [b] = parseHistoryEntries([
       { type: "custom", id: "c1", timestamp: "t", customType: "scg-status", data: { state: "red", label: "contradiction found, nudge sent: X", claim: "X", quote: "Q", snapshot_id: "s", leaf_for: "l" } },
     ]);
-    assert.deepEqual(b, { id: "c1", timestamp: "t", role: "system", banner: true, level: "red", text: "contradiction found, nudge sent: X", claim: "X", quote: "Q", leafFor: "l" });
+    assert.deepEqual(b, { id: "c1", timestamp: "t", role: "system", banner: true, level: "red", text: "contradiction found, nudge sent: X", claim: "X", quote: "Q", leafFor: "l", snapshotId: "s" });
+  });
+
+  test("an scg-status entry without snapshot_id or leaf_for maps both to null", () => {
+    const [b] = parseHistoryEntries([{ type: "custom", id: "c1", timestamp: "t", customType: "scg-status", data: { state: "grey", label: "checking" } }]);
+    assert.equal(b.snapshotId, null);
+    assert.equal(b.leafFor, null);
   });
 
   test("other custom entries and an scg-status entry without data are not shown", () => {
