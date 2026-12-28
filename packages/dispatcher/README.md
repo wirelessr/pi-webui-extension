@@ -238,10 +238,12 @@ question): only a report in the turn a rewrite nudge replaced (the turn just bef
 the nudge, `selfCheckReplies` `kind: "replaced"`) is dropped, the idle notice
 carrying the rewritten reply instead; a report in an earlier turn, in the rewrite
 turn, before a wait/steered nudge, or with no nudge is delivered, and suppresses the
-idle notice only when it was delivered and no tool work or user entry follows it; a
-report followed by more work is delivered before the idle notice. A report-only
-batch (no pending token) reads its scope from the last real user entry and never
-drops its reports. At the cap or a dead worker pending reports are delivered before
+idle notice only when it was delivered `confirmed` and no tool work or user entry
+follows it (a queued report to a busy front does not suppress it); a `needs-you`
+report is never dropped by a rewrite; a report followed by more work is delivered
+before the idle notice. A report-only batch (no pending token) reads its scope from
+the last real user entry and never drops its reports (a rewrite then is not carried
+to the front, there is no idle notice). At the cap or a dead worker pending reports are delivered before
 the timeout/ended notice; a gone front drops them. A token
 absent from history after the worker was seen
 busy then idle, without a live confirmer or a `notified` outcome, gets a
@@ -259,7 +261,8 @@ renamed (its name is unknown). It never signals anything.
 
 Known limits: a queued followUp lives only in the target's memory, so a reload in
 between drops it (the confirmer resends once it is back); a lost report to the
-front cannot be notified; a co-viewer of the front in the 8730 hub can consume the
+front cannot be notified; a deferred report is dropped when a new front's send takes
+the watcher over (notices are never redirected to a later front); a co-viewer of the front in the 8730 hub can consume the
 bridge's buffered `done` event that the window-refresh fallback relies on; notices
 to a front that is gone are lost; a confirmer's own lost notice is a single
 delivery without a further hand-off, and a resend that lands after it declared the

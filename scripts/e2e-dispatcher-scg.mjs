@@ -327,14 +327,18 @@ try {
     if (!s4.out?.sessionId) throw new Error(`send S4 failed: ${JSON.stringify(s4.out)}`);
     await track(s4.out.sessionId);
     await waitAny(frontId, label);
+    await sleep(3000); // the watcher sends the report and an idle notice back to back
     const w4 = await history(s4.out.sessionId);
-    const repAt = w4.findIndex((e) => e.role === "toolResult" && typeof e.text === "string" && e.text.includes('"action":"reported"'));
+    const repAt = w4
+      .map((e, i) => (e.role === "toolResult" && typeof e.text === "string" && e.text.includes('"action":"reported"') ? i : -1))
+      .filter((i) => i >= 0)
+      .at(-1);
     const guardAt = w4.map((e, i) => (e.role === "user" && String(e.text ?? "").startsWith("[self-check]") ? i : -1)).filter((i) => i >= 0).at(-1);
     const fe = (await history(frontId)).filter((e) => e.role === "user" && typeof e.text === "string" && e.text.includes(label));
     const reportEntry = fe.find((e) => e.text.startsWith("[dispatcher report]"));
     const idleEntry = fe.find((e) => e.text.startsWith("[dispatcher idle]"));
-    const nudgedAfterReport = repAt >= 0 && guardAt !== undefined && guardAt > repAt;
-    const ok = repAt >= 0 && (nudgedAfterReport ? !reportEntry && !!idleEntry && /its self-check rewrote the reply/.test(idleEntry.text) : !!reportEntry && !idleEntry);
+    const nudgedAfterReport = repAt !== undefined && guardAt !== undefined && guardAt > repAt;
+    const ok = repAt !== undefined && (nudgedAfterReport ? !reportEntry && !!idleEntry && /its self-check rewrote the reply/.test(idleEntry.text) : !!reportEntry);
     writeFileSync(join(ISO, `s4-front-${attempt}.txt`), fe.map((e) => e.text).join("\n---\n"));
     s4ok = ok;
     s4detail = `attempt ${attempt}: reportAt=${repAt} guardAt=${guardAt} frontReport=${!!reportEntry} frontIdle=${!!idleEntry} nudgedAfterReport=${nudgedAfterReport}`;

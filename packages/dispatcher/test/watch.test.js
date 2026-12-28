@@ -851,6 +851,34 @@ describe("a deferred report waits for the self-check", () => {
     assert.ok(sent.some((m) => m.includes("[dispatcher idle]")));
   });
 
+  test("a queued report (busy front) does not suppress the idle notice", async () => {
+    set(0, 240000);
+    e.front.busy = true;
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("DONE")] });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(e.spawned.length, 2); // one confirmer each for the queued report and the idle notice
+    assert.equal(done().notices.length, 2);
+    const sent = steers().map((c) => c.body?.message ?? "");
+    assert.ok(sent.some((m) => m.includes("[dispatcher report]")));
+    assert.ok(sent.some((m) => m.includes("[dispatcher idle]")));
+  });
+
+  test("a needs-you report before a rewrite nudge is still delivered; the rewritten idle notice follows", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("WRONG")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG / real"), guard(), say("FIXED"));
+    });
+    seedReport([rep(RT, "[dispatcher needs-you] worker w needs the user:\nQuestion: which branch?")]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher needs-you\]/);
+    assert.match(notices()[1], /^\[dispatcher idle\][\s\S]*FIXED/);
+  });
+
   test("report-only batch with a report before the nudge is delivered, not dropped", async () => {
     set(0, 240000);
     const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("WRONG")] });
