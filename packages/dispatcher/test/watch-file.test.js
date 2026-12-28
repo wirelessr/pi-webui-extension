@@ -211,16 +211,23 @@ describe("joinWatch (send)", () => {
     );
   });
 
-  test("joinReport: appends to a live file for the same front; false when no watcher, another front, no pending token or stale", async () => {
+  test("joinReport: appends to a live protocol-2 file for the same front; false otherwise", async () => {
     const report = { token: "RT", at: 1_000_000, text: "[dispatcher report] x" };
     assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
+    // an old watcher's file (no protocol) or one not yet claimed is never handed a report
     d.store.write("w", file(d, { watcherPid: ME, watcherLstart: `start-of-${ME}`, sinceTokens: [entry("A")] }));
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
+    const live = { watcherPid: ME, watcherLstart: `start-of-${ME}`, protocol: 2 };
+    d.store.write("w", file(d, { ...live, sinceTokens: [entry("A")] }));
     assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), true);
     assert.deepEqual(d.read().reports, [report]);
+    // a report-only file (tokens all handled, report pending) takes another report
+    d.store.write("w", file(d, { ...live, sinceTokens: [], reports: [report] }));
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report: { ...report, token: "RT2" } }), true);
     assert.equal(await joinReport(d, { workerId: "w", frontId: "other", report }), false);
-    d.store.write("w", file(d, { watcherPid: ME, watcherLstart: `start-of-${ME}`, sinceTokens: [] }));
+    d.store.write("w", file(d, { ...live, sinceTokens: [] }));
     assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
-    d.store.write("w", file(d, { watcherPid: deadPid(), watcherLstart: "old", sinceTokens: [entry("A")] }));
+    d.store.write("w", file(d, { ...live, watcherPid: deadPid(), watcherLstart: "old", sinceTokens: [entry("A")] }));
     assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
   });
 

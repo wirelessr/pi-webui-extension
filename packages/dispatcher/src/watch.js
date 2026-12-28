@@ -34,6 +34,13 @@
  * `notified` drops its token silently; `confirmed` is handled normally;
  * `silent` or none falls to the never-reached rule.
  *
+ * A report the worker deferred (`report` while the watcher holds pending tokens,
+ * stored in the watch file's `reports`): delivered at the same point as the idle
+ * notice, after the self-check settles; a report in the turn a rewrite nudge
+ * replaced is dropped (the idle notice carries the rewrite), otherwise it is
+ * delivered and suppresses the idle notice when no later tool work or user entry
+ * follows it. A report-only batch reads its scope from the last real user entry.
+ *
  * Other ends: worker confirmed dead (liveness rule after repeated status
  * failures while it is absent from the hub list) -> `[dispatcher ended]`;
  * `maxAt` -> `[dispatcher watch-timeout]` (checked before the hub list read,
@@ -254,7 +261,9 @@ export async function runWatcher(o) {
       r = await o.notify(frontId, report.text, report.token);
     } catch {}
     handledReports.add(report.token);
-    if (r && r.delivered !== false) notices.push(report.token);
+    const delivered = !!r && r.delivered !== false;
+    if (delivered) notices.push(report.token);
+    return delivered;
   };
   const probe = (key, fn) => {
     const hit = probes.get(key);
@@ -540,22 +549,29 @@ export async function runWatcher(o) {
   async function act(d, frontId, all) {
     let newLabels = [];
     let reportSuppressed = false;
+    const scgAt = selfCheckIndex(d.scope);
+    const { replies, kind } = selfCheckReplies(d.scope);
     if (d.reports.length) {
-      const nudgeAt = selfCheckIndex(d.scope);
+      // The guard's rewrite replaces only the turn before its nudge (selfCheckReplies): a
+      // report in that turn is superseded; one in an earlier turn, or before a wait/steered
+      // nudge (the reply is kept), is still delivered. A report-only batch has no idle
+      // notice to fall back on, so its reports are never dropped.
+      let judgedFrom = -1;
+      if (d.ran.length && scgAt >= 0 && kind === "replaced") {
+        judgedFrom = 0;
+        for (let i = 0; i < scgAt; i++) if (d.scope[i]?.role === "user") judgedFrom = i;
+      }
       for (const rep of d.reports) {
         const at = reportIndex(d.scope, rep.token);
-        // A report made before the guard's nudge is superseded by the rewrite: drop it, the idle notice carries the rewrite.
-        if (nudgeAt >= 0 && at >= 0 && at < nudgeAt) {
+        if (judgedFrom >= 0 && at >= judgedFrom && at < scgAt) {
           handledReports.add(rep.token);
           continue;
         }
-        await sendReport(frontId, rep);
-        if (at >= 0 && !wentOnAfter(d.scope, at)) reportSuppressed = true;
+        const delivered = await sendReport(frontId, rep);
+        if (delivered && at >= 0 && !wentOnAfter(d.scope, at)) reportSuppressed = true;
       }
     }
     if (d.ran.length) {
-      const scgAt = selfCheckIndex(d.scope);
-      const { replies, kind } = selfCheckReplies(d.scope);
       const full = joinReplies(replies);
       lastReply = clipReply(full, cfg.replyMaxChars);
       const have = labelsInName(name);

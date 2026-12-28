@@ -117,7 +117,8 @@ Exit codes: 0 the action happened (`kept`, `sent`, `created`, `reopened`, delive
   instead and the CLI prints `deferred:true` with the report's `token`; the watcher
   delivers it after the worker's self-check settles (see the watcher below). Without
   a live watcher (`--no-watch`, `PI_DISPATCHER_WATCH=0`, a watcher already ended) the
-  report is delivered inline as before.
+  report is delivered inline as before (the watcher must have claimed the file with
+  protocol 2; an old watcher process or another front's watcher gets inline delivery).
 - `_confirm <token> <file>`: internal, the detached confirmer below. It refuses
   (exit 2, touching no file) a token that is not a UUID or a file other than
   `$PI_DISPATCHER_HOME/confirm/<token>.json`.
@@ -153,7 +154,8 @@ outcome into the worker's watch file (if that exists and holds its token):
 `send` keeps one detached `_watch` process per worker (own process group,
 `stdio:"ignore"`, unref'd) in `watch/<workerId>.json`: `{workerId, frontId,
 watcherPid, watcherLstart, createdAt, maxAt, sinceTokens:[{token, at, index?,
-sender?:{pid, lstart}, confirmer?:{pid, lstart}, confirmerOutcome?}]}`. A send
+sender?:{pid, lstart}, confirmer?:{pid, lstart}, confirmerOutcome?}],
+reports:[{token, at, text}], protocol?}`. A send
 writes its token before delivering it, marked with `sender` (the send process: no
 watcher judges a token while its sender is alive), and after delivery records the
 token's absolute `index` (confirmed) or its confirmer (queued, spawned inside the
@@ -231,13 +233,16 @@ report's token, timestamped after the latest token was sent and reached the work
 (an echo of an earlier report's token does not count). A JSON line the worker merely printed never suppresses.
 A report handed to the watcher (`deferred:true`, appended to the watch file's
 `reports`) is delivered at the same point as the idle notice, after the self-check
-settles: a report whose token entry in the worker's history precedes the guard's
-`[self-check]` nudge is dropped (the idle notice carries the rewritten reply), a
-report in the rewrite turn or with no nudge is delivered and suppresses the idle
-notice when no tool work or user entry follows it, and a report followed by more
-work is delivered before the idle notice. A report-only batch (no pending token)
-reads its scope from the last real user entry. At the cap or a dead worker pending
-reports are delivered before the timeout/ended notice; a gone front drops them. A token
+settles (so it waits for the worker to settle idle, including a `needs-you`
+question): only a report in the turn a rewrite nudge replaced (the turn just before
+the nudge, `selfCheckReplies` `kind: "replaced"`) is dropped, the idle notice
+carrying the rewritten reply instead; a report in an earlier turn, in the rewrite
+turn, before a wait/steered nudge, or with no nudge is delivered, and suppresses the
+idle notice only when it was delivered and no tool work or user entry follows it; a
+report followed by more work is delivered before the idle notice. A report-only
+batch (no pending token) reads its scope from the last real user entry and never
+drops its reports. At the cap or a dead worker pending reports are delivered before
+the timeout/ended notice; a gone front drops them. A token
 absent from history after the worker was seen
 busy then idle, without a live confirmer or a `notified` outcome, gets a
 `[dispatcher watch] message <token> never reached worker <id>` notice. A worker
@@ -246,7 +251,7 @@ confirmed dead (liveness rule) gets `[dispatcher ended]`; `maxAt`
 read) gets one try at `[dispatcher watch-timeout]`, and the watcher ends even if
 that cannot be delivered. On every exit it writes `watch/<workerId>.done.json`
 `{endedAt, reason: notified|deduped-report|ended|cap|never-reached|front-gone|no-pending,
-tokens, notices}` first, then deletes its watch file under the lock. When that lock
+tokens, notices, reports?}` first, then deletes its watch file under the lock. When that lock
 cannot be had for 90 s it writes the done record without it and exits; the file it
 leaves is stale, and the takeover by the next send drops the tokens that record
 lists, so nothing is notified twice. A worker it never saw in a hub list read is not

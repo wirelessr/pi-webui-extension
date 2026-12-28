@@ -209,7 +209,7 @@ export function buildDeps(env, io = {}) {
     spawnWatcher: deps.spawnWatcher,
   };
   deps.ensureWatcher = (args) => joinWatch(deps.wf, args);
-  deps.registerReport = (args) => joinReport(deps.wf, args);
+  deps.registerReport = io.registerReport ?? ((args) => joinReport(deps.wf, args));
   deps.settleWatch = (args) => settleWatch(deps.wf, args);
   return deps;
 }
