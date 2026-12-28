@@ -247,10 +247,11 @@ A worker may also volunteer a report (`report` is optional for workers; you neve
 it). Then you get that instead of the idle notice, after the same self-check wait (the
 worker must settle idle first, so a `needs-you` question sent mid-turn arrives after
 its turn ends): only a report in the turn a rewrite nudge replaced is dropped and the
-rewritten idle notice arrives instead; one in an earlier turn, in the rewrite turn, or
-with no nudge is the report you get, with no second idle notice when the worker did no
-more tool work after it. Without a watcher (no watch) the report is delivered
-immediately.
+rewritten idle notice arrives instead (a `needs-you` question is never dropped); one
+in an earlier turn, in the rewrite turn, or with no nudge is the report you get, with
+no second idle notice when the worker did no more tool work after it and the report
+was confirmed (a queued report to you while busy still gets the idle notice). Without
+a watcher (no watch) the report is delivered immediately.
 
 ```
 [dispatcher report] worker 01b3... "ENG-123456 service#107231 fix login" (labels: ENG-123456, service#107231) reports:

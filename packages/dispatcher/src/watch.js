@@ -261,9 +261,9 @@ export async function runWatcher(o) {
       r = await o.notify(frontId, report.text, report.token);
     } catch {}
     handledReports.add(report.token);
-    const delivered = !!r && r.delivered !== false;
-    if (delivered) notices.push(report.token);
-    return delivered;
+    const confirmed = !!r && r.delivered === "confirmed";
+    if (r && r.delivered !== false) notices.push(report.token);
+    return confirmed;
   };
   const probe = (key, fn) => {
     const hit = probes.get(key);
@@ -563,12 +563,13 @@ export async function runWatcher(o) {
       }
       for (const rep of d.reports) {
         const at = reportIndex(d.scope, rep.token);
-        if (judgedFrom >= 0 && at >= judgedFrom && at < scgAt) {
+        // A needs-you question is never dropped: the front must still know the worker waits for the user.
+        if (judgedFrom >= 0 && at >= judgedFrom && at < scgAt && !rep.text.startsWith("[dispatcher needs-you]")) {
           handledReports.add(rep.token);
           continue;
         }
-        const delivered = await sendReport(frontId, rep);
-        if (delivered && at >= 0 && !wentOnAfter(d.scope, at)) reportSuppressed = true;
+        const confirmed = await sendReport(frontId, rep);
+        if (confirmed && at >= 0 && !wentOnAfter(d.scope, at)) reportSuppressed = true;
       }
     }
     if (d.ran.length) {
