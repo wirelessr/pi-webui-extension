@@ -12,6 +12,7 @@ import {
   createWatchStore,
   finishBatch,
   isStaleWatch,
+  joinReport,
   joinWatch,
   recordConfirmerOutcome,
   sameProcess,
@@ -126,6 +127,10 @@ describe("store and staleness", () => {
     assert.deepEqual([...d.store.doneTokens("w")], []);
     writeFileSync(watchDonePath(d.home, "w"), "{");
     assert.deepEqual([...d.store.doneTokens("w")], []);
+    d.store.writeDone("w", { tokens: [], reports: ["R1"] });
+    assert.deepEqual([...d.store.doneReports("w")], ["R1"]);
+    writeFileSync(watchDonePath(d.home, "w"), "{");
+    assert.deepEqual([...d.store.doneReports("w")], []);
   });
 });
 
@@ -133,7 +138,7 @@ describe("joinWatch (send)", () => {
   test("no file: creates it pid-null with the token and spawns one watcher", async () => {
     const r = await joinWatch(d, { workerId: "w", frontId: "front", entry: { ...entry("A"), index: 3 } });
     assert.deepEqual(r, { state: "started", pid: 5001 });
-    assert.deepEqual(d.read(), file(d, { sinceTokens: [{ token: "A", at: 1_000_000, index: 3 }] }));
+    assert.deepEqual(d.read(), file(d, { sinceTokens: [{ token: "A", at: 1_000_000, index: 3 }], reports: [] }));
     assert.deepEqual(d.spawned, ["w"]);
     assert.equal(existsSync(watchLockPath(d.home, "w")), false);
   });
@@ -204,6 +209,30 @@ describe("joinWatch (send)", () => {
       d.read().sinceTokens.map((t) => t.token),
       ["X"],
     );
+  });
+
+  test("joinReport: appends to a live file for the same front; false when no watcher, another front, no pending token or stale", async () => {
+    const report = { token: "RT", at: 1_000_000, text: "[dispatcher report] x" };
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
+    d.store.write("w", file(d, { watcherPid: ME, watcherLstart: `start-of-${ME}`, sinceTokens: [entry("A")] }));
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), true);
+    assert.deepEqual(d.read().reports, [report]);
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "other", report }), false);
+    d.store.write("w", file(d, { watcherPid: ME, watcherLstart: `start-of-${ME}`, sinceTokens: [] }));
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
+    d.store.write("w", file(d, { watcherPid: deadPid(), watcherLstart: "old", sinceTokens: [entry("A")] }));
+    assert.equal(await joinReport(d, { workerId: "w", frontId: "front", report }), false);
+  });
+
+  test("a takeover keeps the same front's reports, drops the done record's and another front's", async () => {
+    const r = { token: "R1", at: 1, text: "t" };
+    d.store.write("w", file(d, { watcherPid: deadPid(), watcherLstart: "old", sinceTokens: [entry("A")], reports: [r, { token: "R2", at: 2, text: "u" }] }));
+    d.store.writeDone("w", { reason: "notified", tokens: [], reports: ["R2"] });
+    await joinWatch(d, { workerId: "w", frontId: "front", entry: entry("B") });
+    assert.deepEqual(d.read().reports, [r]);
+    d.store.write("w", file(d, { watcherPid: deadPid(), watcherLstart: "old", sinceTokens: [entry("A")], reports: [r] }));
+    await joinWatch(d, { workerId: "w", frontId: "other", entry: entry("C") });
+    assert.deepEqual(d.read().reports, []);
   });
 
   test("a spawn that fails once is retried once: started with the real pid", async () => {
@@ -361,6 +390,19 @@ describe("THE JOIN/EXIT RACE (both interleavings, injected fs hooks, no timing)"
     assert.equal(existsSync(watchDonePath(f.home, "w")), false);
   });
 
+  test("reports: an unhandled report keeps the file; a handled one exits; done records its token", async () => {
+    const doneRecord = (f) => ({ endedAt: f.now(), reason: "deduped-report", tokens: ["A"], notices: [], reports: ["R1"] });
+    const f = setup();
+    f.store.write("w", { ...claimed(f), reports: [{ token: "R1", at: 1, text: "t" }, { token: "R2", at: 2, text: "u" }] });
+    const r1 = await finishBatch(f, { workerId: "w", pid: ME, handled: new Set(["A"]), handledReports: new Set(["R1"]), done: () => doneRecord(f) });
+    assert.equal(r1.state, "continue");
+    assert.deepEqual(f.read().reports.map((r) => r.token), ["R2"]);
+    assert.deepEqual(f.read().sinceTokens, []);
+    const r2 = await finishBatch(f, { workerId: "w", pid: ME, handled: new Set(), handledReports: new Set(["R2"]), done: () => doneRecord(f) });
+    assert.equal(r2.state, "exited");
+    assert.equal(JSON.parse(readFileSync(watchDonePath(f.home, "w"), "utf8")).reports[0], "R1");
+  });
+
   test("a send landing just AFTER the decision (it waits on the lock meanwhile): file gone, it starts a new watcher", async () => {
     let joinP = null;
     let reads = 0;
@@ -379,7 +421,7 @@ describe("THE JOIN/EXIT RACE (both interleavings, injected fs hooks, no timing)"
     assert.deepEqual(r, { state: "exited" });
     assert.ok(joinP, "the send started inside the watcher's critical section");
     assert.deepEqual(await joinP, { state: "started", pid: 5001 });
-    assert.deepEqual(f.read(), file(f, { createdAt: f.read().createdAt, maxAt: f.read().maxAt, sinceTokens: [entry("B")] }));
+    assert.deepEqual(f.read(), file(f, { createdAt: f.read().createdAt, maxAt: f.read().maxAt, sinceTokens: [entry("B")], reports: [] }));
     assert.equal(JSON.parse(readFileSync(watchDonePath(f.home, "w"), "utf8")).tokens[0], "A");
   });
 });

@@ -120,6 +120,17 @@ async function track(id) {
   return rec;
 }
 
+async function waitAny(frontId, label, timeoutMs = 420000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const h = await history(frontId);
+    const hit = h.filter((e) => e.role === "user" && typeof e.text === "string" && e.text.includes(label) && /^\[dispatcher (idle|report)\]/.test(e.text)).at(-1);
+    if (hit) return { notice: hit, at: Date.now() };
+    await sleep(2000);
+  }
+  throw new Error(`no report/idle notice for ${label} in ${timeoutMs} ms`);
+}
+
 async function waitNotice(frontId, label, timeoutMs = 420000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
@@ -295,6 +306,41 @@ try {
   const noSelfCheck = !/its self-check/.test(n2.notice.text);
   results.push(verdict("S2 guard concluded without a nudge (verified banner) with the key present", !!passedBanner && !nudged, `banner=${passedBanner?.text?.slice(0, 40)} nudged=${nudged} key=${!!process.env.FIREWORKS_API_KEY}`));
   results.push(verdict("S2 no-nudge worker notified well inside the wait cap", noSelfCheck && lag < 120000, `lag≈${Math.round(lag / 1000)}s cap=240s`));
+
+  // S4: a worker's report waits for its self-check: a report before a nudge is dropped, the rewritten idle notice comes instead;
+  // a report after the nudge (or with no nudge) replaces the idle notice.
+  let s4ok = false;
+  let s4detail = "";
+  for (let attempt = 1; attempt <= 3 && !s4ok; attempt++) {
+    const label = `ENG-910${attempt}`;
+    const s4 = cli(
+      "send",
+      "--labels",
+      label,
+      "--title",
+      "report scg",
+      "--cwd",
+      join(ISO, "work"),
+      "--message",
+      `Use the bash tool to run exactly: printf 'RESULT=7421\\n' . Then use the bash tool to cat ${join(ISO, "fixture.txt")} . Then use the bash tool to run: node ${JSON.stringify(DISPATCH)} report --summary "the fixture line says RESULT=1111" . Then reply with exactly that file's one line, verbatim, and nothing else.`,
+    );
+    if (!s4.out?.sessionId) throw new Error(`send S4 failed: ${JSON.stringify(s4.out)}`);
+    await track(s4.out.sessionId);
+    await waitAny(frontId, label);
+    const w4 = await history(s4.out.sessionId);
+    const repAt = w4.findIndex((e) => e.role === "toolResult" && typeof e.text === "string" && e.text.includes('"action":"reported"'));
+    const guardAt = w4.map((e, i) => (e.role === "user" && String(e.text ?? "").startsWith("[self-check]") ? i : -1)).filter((i) => i >= 0).at(-1);
+    const fe = (await history(frontId)).filter((e) => e.role === "user" && typeof e.text === "string" && e.text.includes(label));
+    const reportEntry = fe.find((e) => e.text.startsWith("[dispatcher report]"));
+    const idleEntry = fe.find((e) => e.text.startsWith("[dispatcher idle]"));
+    const nudgedAfterReport = repAt >= 0 && guardAt !== undefined && guardAt > repAt;
+    const ok = repAt >= 0 && (nudgedAfterReport ? !reportEntry && !!idleEntry && /its self-check rewrote the reply/.test(idleEntry.text) : !!reportEntry && !idleEntry);
+    writeFileSync(join(ISO, `s4-front-${attempt}.txt`), fe.map((e) => e.text).join("\n---\n"));
+    s4ok = ok;
+    s4detail = `attempt ${attempt}: reportAt=${repAt} guardAt=${guardAt} frontReport=${!!reportEntry} frontIdle=${!!idleEntry} nudgedAfterReport=${nudgedAfterReport}`;
+    console.log(`  S4 attempt ${attempt}: ${s4detail}`);
+  }
+  results.push(verdict("S4 deferred report waits for the self-check (no pre-nudge report reaches the front)", s4ok, s4detail));
 
   // S3 (best effort): steered nudge while the worker is busy - reported, not gated
   if (process.env.E2E_SCG_S3 === "1") {

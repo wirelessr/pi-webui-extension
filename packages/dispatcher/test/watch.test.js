@@ -695,6 +695,127 @@ describe("waiting for the worker's self-consistency-guard", () => {
   });
 });
 
+describe("a deferred report waits for the self-check", () => {
+  const RT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const REPORT_CMD = `PI_HUB_URL='http://127.0.0.1:1' node '/repo/packages/dispatcher/bin/dispatch.js' report --summary "done"`;
+  const REPORT_JSON = JSON.stringify({ action: "reported", frontId: "front", name: "ENG-9 x", deferred: true, token: RT });
+  const rep = (token = RT, text = "[dispatcher report] worker w reports:\ndone") => ({ token, at: t0, text });
+  const reportEntry = (rest = []) => [call("r1", REPORT_CMD), result("r1", REPORT_JSON), ...rest];
+  const seedReport = (reports, tokens = [tok("T1", { index: 0 })], fields = {}) =>
+    store.write("w", { workerId: "w", frontId: "front", watcherPid: null, watcherLstart: null, createdAt: e.clock.t, maxAt: e.clock.t + 21600000, sinceTokens: tokens, reports, ...fields });
+  const guard = (claim = "wrong claim") => ({ role: "user", text: `[self-check] 這是自動檢查器的提示\n1. 「${claim}」：檢查器判為無根據` });
+  const banner = (level, text) => ({ role: "system", banner: true, level, text });
+  const set = (start, wait) => {
+    e.env.PI_DISPATCHER_WATCH_SCG_START_MS = String(start);
+    e.env.PI_DISPATCHER_WATCH_SCG_WAIT_MS = String(wait);
+  };
+  const at = (s, when, fn) => {
+    const prev = s.onStatus;
+    s.onStatus = (x) => {
+      if (prev) prev(x);
+      if (!when.done && e.clock.t >= when.at) {
+        when.done = true;
+        fn(x);
+      }
+    };
+  };
+
+  test("no guard evidence: the report waits out the start window and replaces the idle notice", async () => {
+    set(15000, 240000);
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("DONE-1")] });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher report\] worker w reports:\ndone/);
+    assert.ok(notices()[0].includes(RT));
+    assert.ok(!notices()[0].includes("[dispatcher idle]"));
+    assert.ok(steers()[0].at >= t0 + 5000 + 15000, String(steers()[0].at - t0));
+  });
+
+  test("a report made before the nudge is dropped: the idle notice carries the rewritten reply only", async () => {
+    set(15000, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("WRONG")] });
+    at(w, { at: t0 + 8000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG / real"), guard(), say("FIXED"));
+    });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher idle\]/);
+    assert.match(notices()[0], /its self-check rewrote the reply/);
+    assert.ok(notices()[0].includes("FIXED") && !notices()[0].includes("WRONG"));
+    assert.ok(!notices().some((n) => n.includes("[dispatcher report]")));
+  });
+
+  test("a report made in the rewrite turn (after the nudge) is current: delivered, idle notice suppressed", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), say("WRONG")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: X / real"), guard(), ...reportEntry(), say("FIXED"));
+    });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.ok(!notices()[0].includes("[dispatcher idle]"));
+  });
+
+  test("a report followed by more tool work: the report and the idle notice are both delivered", async () => {
+    set(0, 240000);
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry([call("c2", "git push"), result("c2", "ok")]), say("DONE-2")] });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.match(notices()[1], /^\[dispatcher idle\][\s\S]*DONE-2/);
+  });
+
+  test("a report-only batch (no pending token) still waits for the self-check and is delivered", async () => {
+    set(15000, 240000);
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("DONE-ONLY")] });
+    seedReport([rep()], []);
+    const r = await watch();
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.ok(steers()[0].at >= t0 + 5000 + 15000, String(steers()[0].at - t0));
+  });
+
+  test("cap with a pending report: the report is delivered before the watch-timeout notice", async () => {
+    e.hub.add("w", { history: [user("T1")], busy: true });
+    seedReport([rep()], [tok("T1", { index: 0 })], { maxAt: t0 });
+    const r = await watch();
+    assert.equal(r.out.reason, "cap");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.match(notices()[1], /^\[dispatcher watch-timeout\]/);
+    assert.deepEqual(done().reports, [RT]);
+  });
+
+  test("worker confirmed dead with a pending report: the report is delivered before the ended notice", async () => {
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "ended");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.match(notices()[1], /^\[dispatcher ended\]/);
+  });
+
+  test("front gone with a pending report: dropped silently, no report delivered", async () => {
+    e.env.PI_DISPATCHER_WATCH_FRONT_GONE_MS = "10000";
+    e.hub.add("w", { history: [user("T1"), say("R")] });
+    seedReport([rep()], [tok("T1", { index: 0 })], { frontId: "old-front" });
+    const r = await watch();
+    assert.equal(r.out.reason, "front-gone");
+    assert.deepEqual(notices(), []);
+    assert.deepEqual(done().reports, [RT]);
+  });
+});
+
 describe("never reached, and confirmer outcomes", () => {
   const queuedTok = (token, fields = {}) => tok(token, { confirmer: { pid: 8900, lstart: "L8900" }, ...fields });
 

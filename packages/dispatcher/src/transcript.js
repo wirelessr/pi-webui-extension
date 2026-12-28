@@ -256,6 +256,16 @@ export function volunteeredReport(entries) {
   return goesOn ? null : found.json;
 }
 
+/** Index of the entry carrying a report's token (the report command's toolResult), or -1. */
+export function reportIndex(entries, token) {
+  return (entries ?? []).findIndex((e) => typeof e?.text === "string" && e.text.includes(token));
+}
+
+/** Whether the worker went on with more tool work after entry `at` (a later tool call or user entry). */
+export function wentOnAfter(entries, at) {
+  return (entries ?? []).slice(at + 1).some((e) => e?.role === "user" || (isAssistant(e) && e.toolCalls?.length));
+}
+
 /**
  * `repo#N` labels of PRs the worker created (item 9): an assistant tool call
  * whose `arguments.command` contains `gh pr create`, joined by toolCallId with

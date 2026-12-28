@@ -244,7 +244,11 @@ new labels: service#107231
   history for the token, then resend once if the user still wants it.
 
 A worker may also volunteer a report (`report` is optional for workers; you never run
-it). Then you get that instead of the idle notice:
+it). Then you get that instead of the idle notice, after the same self-check wait: a
+report made before a self-check nudge that rewrote the reply is dropped and the
+rewritten idle notice arrives instead; one made in the rewrite turn (or with no nudge)
+is the report you get, with no second idle notice when the worker did no more tool
+work after it. Without a watcher (no watch) the report is delivered immediately.
 
 ```
 [dispatcher report] worker 01b3... "ENG-123456 service#107231 fix login" (labels: ENG-123456, service#107231) reports:
@@ -291,7 +295,7 @@ to report, and that report is then the only way back.
   none: read the worker's history for more. The same goes when an interruption (a
   hub or daemon restart, which interrupts every running session and aborts its
   turn) leaves the notice missing: read the worker's history, do not wait.
-- The idle notice waits out the worker's self-check: every worker pays a start
+- The idle notice and a deferred worker report wait out the worker's self-check: every worker pays a start
   window (`PI_DISPATCHER_WATCH_SCG_START_MS`, 15 s by default after the 5 s settle,
   0 turns it off) for a guard banner to appear, and one whose guard is checking
   waits until the check concludes (capped by `PI_DISPATCHER_WATCH_SCG_WAIT_MS`,

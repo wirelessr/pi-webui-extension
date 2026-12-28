@@ -112,7 +112,12 @@ Exit codes: 0 the action happened (`kept`, `sent`, `created`, `reopened`, delive
   rename between the read and the write is lost (last writer wins). The same label in `--add` and `--remove` is a
   usage error. `skill/SKILL.md` says when the front uses it.
 - `report`: optional, run by a worker (`$PI_SESSION_ID`); adds `--label` labels to
-  its own name, then delivers the report or question to the front.
+  its own name, then delivers the report or question to the front. While a watcher
+  holds pending tokens for this worker, the report is appended to its watch file
+  instead and the CLI prints `deferred:true` with the report's `token`; the watcher
+  delivers it after the worker's self-check settles (see the watcher below). Without
+  a live watcher (`--no-watch`, `PI_DISPATCHER_WATCH=0`, a watcher already ended) the
+  report is delivered inline as before.
 - `_confirm <token> <file>`: internal, the detached confirmer below. It refuses
   (exit 2, touching no file) a token that is not a UUID or a file other than
   `$PI_DISPATCHER_HOME/confirm/<token>.json`.
@@ -223,7 +228,16 @@ only when its JSON names this front and it was `confirmed` or `queued` (then onc
 confirmer has exited), and the front's history really holds that report: a
 `[dispatcher report]` or `[dispatcher needs-you]` entry from this worker carrying the
 report's token, timestamped after the latest token was sent and reached the worker
-(an echo of an earlier report's token does not count). A JSON line the worker merely printed never suppresses. A token
+(an echo of an earlier report's token does not count). A JSON line the worker merely printed never suppresses.
+A report handed to the watcher (`deferred:true`, appended to the watch file's
+`reports`) is delivered at the same point as the idle notice, after the self-check
+settles: a report whose token entry in the worker's history precedes the guard's
+`[self-check]` nudge is dropped (the idle notice carries the rewritten reply), a
+report in the rewrite turn or with no nudge is delivered and suppresses the idle
+notice when no tool work or user entry follows it, and a report followed by more
+work is delivered before the idle notice. A report-only batch (no pending token)
+reads its scope from the last real user entry. At the cap or a dead worker pending
+reports are delivered before the timeout/ended notice; a gone front drops them. A token
 absent from history after the worker was seen
 busy then idle, without a live confirmer or a `notified` outcome, gets a
 `[dispatcher watch] message <token> never reached worker <id>` notice. A worker

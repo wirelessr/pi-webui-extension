@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { reportText } from "../src/report.js";
@@ -121,6 +121,63 @@ describe("report", () => {
     assert.equal((await e.run("report", "--summary", "a", "--summary-file", "b")).code, 2);
     assert.equal((await e.run("report", "--summary-file", join(e.base, "missing"))).code, 2);
     assert.equal((await e.run("report", "--label", "nope", "--summary", "x")).code, 2);
+  });
+
+  /** A live watch file holding a pending token for worker w1 and front. */
+  const liveWatch = (over = {}) => {
+    mkdirSync(join(e.home, "watch"), { recursive: true });
+    const wf = join(e.home, "watch", "w1.json");
+    writeFileSync(
+      wf,
+      JSON.stringify({
+        workerId: "w1",
+        frontId: "front",
+        watcherPid: null,
+        watcherLstart: null,
+        createdAt: e.clock.t,
+        maxAt: e.clock.t + 600000,
+        sinceTokens: [{ token: "T1", at: e.clock.t, index: 0 }],
+        ...over,
+      }),
+    );
+    return wf;
+  };
+
+  test("while a watcher is watching: the report is deferred to it (nothing delivered now), with its token", async () => {
+    e.hub.add("front", { sessionName: "dispatcher" });
+    e.hub.add("w1", { sessionName: "ENG-40 fix login" });
+    const wf = liveWatch();
+    const r = await e.run("report", "--summary", "done");
+    assert.equal(r.code, 0);
+    assert.deepEqual([r.out.action, r.out.frontId, r.out.name, r.out.deferred], ["reported", "front", "ENG-40 fix login", true]);
+    assert.ok(r.out.token);
+    assert.equal(frontEntries().length, 0);
+    const saved = JSON.parse(readFileSync(wf, "utf8"));
+    assert.equal(saved.reports.length, 1);
+    assert.deepEqual([saved.reports[0].token, saved.reports[0].at], [r.out.token, e.clock.t]);
+    assert.match(saved.reports[0].text, /^\[dispatcher report\] worker w1 "ENG-40 fix login" \(labels: ENG-40\) reports:\ndone/);
+  });
+
+  test("watching disabled: the report is delivered now even with a live watch file", async () => {
+    e.hub.add("front");
+    e.hub.add("w1");
+    liveWatch();
+    e.env.PI_DISPATCHER_WATCH = "0";
+    const r = await e.run("report", "--summary", "done");
+    assert.equal(r.out.delivered, "confirmed");
+    assert.equal(frontEntries().length, 1);
+  });
+
+  test("a watch file for another front or with no pending token: the report is delivered now", async () => {
+    e.hub.add("front");
+    e.hub.add("w1");
+    liveWatch({ frontId: "old-front" });
+    const other = await e.run("report", "--summary", "x");
+    assert.equal(other.out.delivered, "confirmed");
+    liveWatch({ sinceTokens: [] });
+    const noTokens = await e.run("report", "--summary", "y");
+    assert.equal(noTokens.out.delivered, "confirmed");
+    assert.equal(frontEntries().length, 2);
   });
 
   test("reportText without a name", () => {
