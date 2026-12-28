@@ -174,7 +174,7 @@ export function joinWatch(d, { workerId, frontId, entry }) {
 export function joinReport(d, { workerId, frontId, report }) {
   return d.lock(workerId, async () => {
     const cur = d.store.read(workerId);
-    if (!cur || cur.frontId !== frontId || isStaleWatch(cur, d) || !cur.sinceTokens.length) return false;
+    if (!cur || cur.frontId !== frontId || isStaleWatch(cur, d) || cur.protocol !== 2 || (!cur.sinceTokens.length && !(cur.reports ?? []).length)) return false;
     d.store.write(workerId, { ...cur, reports: [...(cur.reports ?? []), report] });
     return true;
   });
@@ -202,8 +202,8 @@ export function settleWatch(d, { workerId, token, delivered, index, prepare }) {
 }
 
 /**
- * `_watch` startup: claim the file (write own pid and start time) when it
- * exists and its watcherPid is null or already this pid.
+ * `_watch` startup: claim the file (write own pid and start time, and protocol 2:
+ * it handles `reports`) when it exists and its watcherPid is null or already this pid.
  * @returns {Promise<"claimed"|"missing"|"foreign">}
  */
 export function claimWatch(d, workerId, pid, lstart) {
@@ -211,7 +211,7 @@ export function claimWatch(d, workerId, pid, lstart) {
     const cur = d.store.read(workerId);
     if (!cur) return "missing";
     if (cur.watcherPid != null && cur.watcherPid !== pid) return "foreign";
-    d.store.write(workerId, { ...cur, watcherPid: pid, watcherLstart: lstart });
+    d.store.write(workerId, { ...cur, watcherPid: pid, watcherLstart: lstart, protocol: 2 });
     return "claimed";
   });
 }

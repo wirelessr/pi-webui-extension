@@ -57,9 +57,13 @@ export async function runReport(opts, deps) {
   }
   const text = reportText({ workerId, name, needsYou: opts.needsYou, summary: opts.summary });
   const token = deps.newToken();
-  if (deps.watchEnabled && (await deps.registerReport({ workerId, frontId: front.sessionId, report: { token, at: deps.now(), text } }))) {
-    return { exitCode: 0, out: { action: "reported", frontId: front.sessionId, name, deferred: true, token } };
+  let deferred = false;
+  if (deps.watchEnabled) {
+    try {
+      deferred = await deps.registerReport({ workerId, frontId: front.sessionId, report: { token, at: deps.now(), text } });
+    } catch {}
   }
+  if (deferred) return { exitCode: 0, out: { action: "reported", frontId: front.sessionId, name, deferred: true, token } };
   const r = await deps.deliver(front.sessionId, text, { token });
   const out = { action: "reported", frontId: front.sessionId, name, delivered: r.delivered, confirmed: r.confirmed, attempts: r.attempts, token: r.token };
   if (r.reason) out.reason = r.reason;

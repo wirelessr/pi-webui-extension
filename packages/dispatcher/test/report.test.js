@@ -137,6 +137,7 @@ describe("report", () => {
         createdAt: e.clock.t,
         maxAt: e.clock.t + 600000,
         sinceTokens: [{ token: "T1", at: e.clock.t, index: 0 }],
+        protocol: 2,
         ...over,
       }),
     );
@@ -178,6 +179,19 @@ describe("report", () => {
     const noTokens = await e.run("report", "--summary", "y");
     assert.equal(noTokens.out.delivered, "confirmed");
     assert.equal(frontEntries().length, 2);
+  });
+
+  test("registerReport throwing (e.g. a busy watch lock) falls back to inline delivery", async () => {
+    e.hub.add("front");
+    e.hub.add("w1");
+    liveWatch();
+    e.io.registerReport = () => {
+      throw new Error("lock_timeout");
+    };
+    const r = await e.run("report", "--summary", "done");
+    assert.equal(r.code, 0);
+    assert.equal(r.out.delivered, "confirmed");
+    assert.equal(frontEntries().length, 1);
   });
 
   test("reportText without a name", () => {

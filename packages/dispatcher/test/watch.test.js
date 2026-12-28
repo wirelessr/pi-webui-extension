@@ -13,7 +13,7 @@ import { BUSY_DEADLINE_MS, CONFIRMER_MAX_MS, DELIVER_DEADLINE_MS } from "../src/
 import { runSend } from "../src/send.js";
 import { fenceClose, fenceOpen } from "../src/transcript.js";
 import { readFrom, runWatcher, scanBack } from "../src/watch.js";
-import { createWatchStore, joinWatch, recordConfirmerOutcome } from "../src/watch-file.js";
+import { createWatchStore, joinReport, joinWatch, recordConfirmerOutcome } from "../src/watch-file.js";
 import { setupEnv } from "./helpers/env.js";
 
 let e;
@@ -698,9 +698,9 @@ describe("waiting for the worker's self-consistency-guard", () => {
 describe("a deferred report waits for the self-check", () => {
   const RT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const REPORT_CMD = `PI_HUB_URL='http://127.0.0.1:1' node '/repo/packages/dispatcher/bin/dispatch.js' report --summary "done"`;
-  const REPORT_JSON = JSON.stringify({ action: "reported", frontId: "front", name: "ENG-9 x", deferred: true, token: RT });
+  const reportJson = (token = RT) => JSON.stringify({ action: "reported", frontId: "front", name: "ENG-9 x", deferred: true, token });
   const rep = (token = RT, text = "[dispatcher report] worker w reports:\ndone") => ({ token, at: t0, text });
-  const reportEntry = (rest = []) => [call("r1", REPORT_CMD), result("r1", REPORT_JSON), ...rest];
+  const reportEntry = (rest = [], token = RT, id = "r1") => [call(id, REPORT_CMD), result(id, reportJson(token)), ...rest];
   const seedReport = (reports, tokens = [tok("T1", { index: 0 })], fields = {}) =>
     store.write("w", { workerId: "w", frontId: "front", watcherPid: null, watcherLstart: null, createdAt: e.clock.t, maxAt: e.clock.t + 21600000, sinceTokens: tokens, reports, ...fields });
   const guard = (claim = "wrong claim") => ({ role: "user", text: `[self-check] 這是自動檢查器的提示\n1. 「${claim}」：檢查器判為無根據` });
@@ -803,6 +803,100 @@ describe("a deferred report waits for the self-check", () => {
     assert.equal(notices().length, 2);
     assert.match(notices()[0], /^\[dispatcher report\]/);
     assert.match(notices()[1], /^\[dispatcher ended\]/);
+  });
+
+  test("a report before a wait/steered nudge is kept: the report and the follow-up idle notice are both delivered", async () => {
+    set(15000, 240000);
+    const waitNudge = { role: "user", text: "[self-check] Automatic check, may be wrong. ... Do not rewrite the previous reply." };
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("I will wait for CI")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "promised to wait, no wake-me: nudge sent"), waitNudge);
+      s.busy = true;
+    });
+    at(w, { at: t0 + 40000, done: false }, (s) => {
+      s.history.push(say("Scheduled wake_me."));
+      s.busy = false;
+    });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.match(notices()[1], /its self-check added a follow-up/);
+  });
+
+  test("a nudge in a later turn does not supersede a report from an earlier turn of the batch", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("R1"), user("T2"), say("WRONG2")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG2 / real"), guard(), say("FIXED2"));
+    });
+    seedReport([rep()], [tok("T1", { index: 0 }), tok("T2", { index: 4 })]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.match(notices()[1], /^\[dispatcher idle\][\s\S]*FIXED2/);
+  });
+
+  test("a lost report does not suppress the idle notice", async () => {
+    set(0, 240000);
+    e.front.dropIdle = 99;
+    e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("DONE")] });
+    seedReport([rep()]);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    const sent = steers().map((c) => c.body?.message ?? "");
+    assert.ok(sent.some((m) => m.includes("[dispatcher report]")));
+    assert.ok(sent.some((m) => m.includes("[dispatcher idle]")));
+  });
+
+  test("report-only batch with a report before the nudge is delivered, not dropped", async () => {
+    set(0, 240000);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("WRONG")] });
+    at(w, { at: t0 + 6000, done: false }, (s) => {
+      s.history.push(banner("red", "contradiction found, nudge sent: WRONG / real"), guard(), say("FIXED"));
+    });
+    seedReport([rep()], []);
+    const r = await watch();
+    assert.equal(r.out.reason, "notified");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+  });
+
+  test("several reports in one batch are delivered; a current last one still suppresses the idle notice", async () => {
+    set(0, 240000);
+    const R1 = "11111111-2222-4333-8444-555555555555";
+    const R2 = "22222222-3333-4444-8555-666666666666";
+    e.hub.add("w", {
+      sessionName: "ENG-9 x",
+      history: [user("T1"), ...reportEntry([], R1, "r1"), ...reportEntry([], R2, "r2"), say("DONE")],
+    });
+    seedReport([rep(R1, "[dispatcher report] worker w reports:\none"), rep(R2, "[dispatcher report] worker w reports:\ntwo")]);
+    const r = await watch();
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 2);
+    assert.match(notices()[0], /reports:\none/);
+    assert.match(notices()[1], /reports:\ntwo/);
+  });
+
+  test("a report registered while the watcher runs (joinReport) is delivered after the start window", async () => {
+    set(15000, 240000);
+    const deps = buildDeps(e.env, e.io);
+    const w = e.hub.add("w", { sessionName: "ENG-9 x", history: [user("T1"), ...reportEntry(), say("DONE")] });
+    let joined = false;
+    w.onStatus = () => {
+      if (!joined && e.clock.t >= t0 + 3000) {
+        joined = true;
+        joinReport(deps.wf, { workerId: "w", frontId: "front", report: rep() });
+      }
+    };
+    seed([tok("T1", { index: 0 })]);
+    const r = await runWatch("w", deps);
+    assert.equal(r.out.reason, "deduped-report");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0], /^\[dispatcher report\]/);
+    assert.ok(steers()[0].at >= t0 + 5000 + 15000, String(steers()[0].at - t0));
   });
 
   test("front gone with a pending report: dropped silently, no report delivered", async () => {
