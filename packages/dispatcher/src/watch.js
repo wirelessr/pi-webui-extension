@@ -60,12 +60,14 @@ import {
   isTranscriptInterrupted,
   joinReplies,
   neverReachedNotice,
+  reportIndex,
   SINCE_RE,
   selfCheckIndex,
   selfCheckReplies,
   selfCheckState,
   timeoutNotice,
   volunteeredReport,
+  wentOnAfter,
 } from "./transcript.js";
 import { finishBatch, sameProcess } from "./watch-file.js";
 
@@ -192,6 +194,7 @@ export async function runWatcher(o) {
   const scans = new Map(); // token -> {wait, nextAt}: backoff of a token that keeps missing
   const probes = new Map(); // probe key -> {at, alive}
   const handledAll = [];
+  const handledReports = new Set();
   const notices = [];
   let name = null; // null = never seen in a list read (unknown, never renamed)
   let idleSince = null;
@@ -203,13 +206,13 @@ export async function runWatcher(o) {
   let facts = null; // {sig, f}: the history read of the current idle spell
   let silentConfirmed = -1; // absolute index of the `[self-check]` entry already confirmed on a fresh read
 
-  const done = (reason) => () => ({ endedAt: now(), reason, tokens: [...handledAll], notices: [...notices] });
+  const done = (reason) => () => ({ endedAt: now(), reason, tokens: [...handledAll], notices: [...notices], ...(handledReports.size ? { reports: [...handledReports] } : {}) });
   /** The exit decision under the lock, retried while the lock cannot be had; then the done record is written without it. */
   async function finish(reason, handled, frontId) {
     const since = now();
     for (;;) {
       try {
-        return await finishBatch(o.wf, { workerId, pid: o.pid, handled, done: done(reason), frontId });
+        return await finishBatch(o.wf, { workerId, pid: o.pid, handled, handledReports, done: done(reason), frontId });
       } catch {
         if (now() - since >= cfg.endRetryMs) {
           try {
@@ -243,6 +246,15 @@ export async function runWatcher(o) {
       r = await o.notify(frontId, build(token), token);
     } catch {}
     if (r && r.delivered !== false) notices.push(token);
+  };
+  /** Deliver one deferred report under its own token; a lost report is not announced (same as a lost notice). */
+  const sendReport = async (frontId, report) => {
+    let r = null;
+    try {
+      r = await o.notify(frontId, report.text, report.token);
+    } catch {}
+    handledReports.add(report.token);
+    if (r && r.delivered !== false) notices.push(report.token);
   };
   const probe = (key, fn) => {
     const hit = probes.get(key);
@@ -285,10 +297,10 @@ export async function runWatcher(o) {
     return f.inFront;
   }
 
-  const sig = (pending, frontId) => JSON.stringify([frontId, pending.map((t) => [t.token, mem.get(t.token).index, t.confirmerOutcome ?? null])]);
+  const sig = (pending, reports, frontId) => JSON.stringify([frontId, pending.map((t) => [t.token, mem.get(t.token).index, t.confirmerOutcome ?? null]), reports.map((r) => r.token)]);
 
   /** What the worker's history says about the pending tokens; null = cannot tell yet (retry next poll). */
-  async function readFacts(pending) {
+  async function readFacts(pending, reports) {
     const idx = (t) => mem.get(t.token).index;
     for (const t of pending) {
       if (idx(t) !== null) continue;
@@ -298,7 +310,30 @@ export async function runWatcher(o) {
     }
     const ran = pending.filter((t) => idx(t) !== null);
     const missing = pending.filter((t) => idx(t) === null);
-    if (!ran.length) return { ran, missing, scope: [] };
+    if (!ran.length) {
+      if (!reports.length) return { ran, missing, scope: [] };
+      // A report-only batch: scope from the last real user entry (the turn the report came from).
+      const tail = await client.history(workerId, { limit: TAIL_WINDOW });
+      const tailStart = pageStart(tail);
+      let anchor = -1;
+      (tail?.history ?? []).forEach((e, i) => {
+        if (e?.role === "user" && !isSelfCheckEntry(e)) anchor = tailStart + i;
+      });
+      const from = anchor >= 0 ? anchor : tailStart;
+      const { start, entries } = await readFrom(client, workerId, from, cfg.historyMax);
+      const scope = entries.slice(from - start + 1);
+      return {
+        ran,
+        missing,
+        lastRan: null,
+        scopeStart: from + 1,
+        scope,
+        assistantAfter: scope.some(isAssistant),
+        interrupted: isTranscriptInterrupted(entries) || !scope.some(isAssistantText),
+        rep: null,
+        reportAfter: 0,
+      };
+    }
     const earliest = Math.min(...ran.map(idx));
     const { start, entries } = await readFrom(client, workerId, earliest, cfg.historyMax);
     let moved = false;
@@ -327,20 +362,23 @@ export async function runWatcher(o) {
     };
   }
 
-  /** Judge the pending tokens once the worker is settled idle; null = not yet. */
-  async function evaluate(pending, frontId) {
+  /** Judge the pending tokens and reports once the worker is settled idle; null = not yet. */
+  async function evaluate(pending, reports, frontId) {
     if (pending.some(heldBack)) return null;
-    if (facts?.sig !== sig(pending, frontId)) {
-      const f = await readFacts(pending);
+    const s = sig(pending, reports, frontId);
+    if (facts?.sig !== s) {
+      const f = await readFacts(pending, reports);
       if (!f) return null;
-      facts = { sig: sig(pending, frontId), f, readAt: now() };
+      facts = { sig: s, f, readAt: now() };
     }
     const f = facts.f;
     const seen = (t) => mem.get(t.token).busySeen;
     const latest = pending.at(-1);
-    if (!f.ran.length) return seen(latest) ? { ran: [], missing: f.missing, scope: [] } : null;
-    if (mem.get(latest.token).index === null && !seen(latest)) return null;
-    if (!seen(f.lastRan) && !f.assistantAfter) return null;
+    if (!f.ran.length && !reports.length) return seen(latest) ? { ran: [], missing: f.missing, scope: [], reports: [] } : null;
+    if (pending.length) {
+      if (mem.get(latest.token).index === null && !seen(latest)) return null;
+      if (f.ran.length && !seen(f.lastRan) && !f.assistantAfter) return null;
+    }
     if (now() - idleSince < (f.interrupted ? cfg.errorSettleMs : cfg.settleMs)) return null;
     // The self-consistency-guard checks the idle reply and may inject a `[self-check]`
     // turn with the correction: do not relay before it settles (facts re-read each poll).
@@ -377,7 +415,7 @@ export async function runWatcher(o) {
     // (a later user entry, the `[self-check]` nudge, means the worker went on).
     const suppress = f.rep ? await reportSuppresses(f, frontId) : false;
     if (suppress === "wait") return null;
-    return { ran: f.ran, missing: f.missing, scope: f.scope, scopeStart: f.scopeStart, interrupted: f.interrupted, suppress };
+    return { ran: f.ran, missing: f.missing, scope: f.scope, scopeStart: f.scopeStart, interrupted: f.interrupted, suppress, reports };
   }
 
   for (;;) {
@@ -399,7 +437,8 @@ export async function runWatcher(o) {
     }
     const all = file.sinceTokens.map((t) => t.token);
     const pending = file.sinceTokens.filter((t) => t.confirmerOutcome !== "notified");
-    if (!pending.length) {
+    const reports = (file.reports ?? []).filter((r) => !handledReports.has(r.token));
+    if (!pending.length && !reports.length) {
       const r = await end("no-pending", all);
       if (r) return r;
       continue;
@@ -407,8 +446,9 @@ export async function runWatcher(o) {
     // Before the list read, so a hub that keeps failing cannot keep the watcher past its cap: one try at the
     // notice, then it ends whether or not that was delivered.
     if (now() >= file.maxAt) {
-      const since = Math.min(...pending.map((t) => t.at ?? now()));
+      const since = Math.min(...pending.map((t) => t.at ?? now()), ...reports.map((r) => r.at ?? now()));
       const hours = Number(((now() - since) / 3600000).toFixed(1));
+      for (const rep of reports) await sendReport(frontId, rep);
       await send(frontId, (watchToken) => timeoutNotice({ workerId, name, hours, watchToken }));
       const r = await end("cap", all);
       if (r) return r;
@@ -443,6 +483,7 @@ export async function runWatcher(o) {
       facts = null;
       failures = 0;
       if (frontGoneMs >= cfg.frontGoneMs) {
+        for (const rep of reports) handledReports.add(rep.token);
         const r = await end("front-gone", all, frontId);
         if (r) return r;
         continue;
@@ -457,6 +498,7 @@ export async function runWatcher(o) {
       facts = null;
       failures++;
       if (failures >= STATUS_FAILURES && !worker && (await o.isDead(workerId))) {
+        for (const rep of reports) await sendReport(frontId, rep);
         await send(frontId, (watchToken) => endedNotice({ workerId, name, reply: lastReply, watchToken }));
         const r = await end("ended", all);
         if (r) return r;
@@ -482,7 +524,7 @@ export async function runWatcher(o) {
       if (!busy && now() - idleSince >= cfg.settleMs) {
         let d = null;
         try {
-          d = await evaluate(pending, frontId);
+          d = await evaluate(pending, reports, frontId);
         } catch {}
         if (d) {
           const r = await act(d, frontId, all);
@@ -497,6 +539,20 @@ export async function runWatcher(o) {
   /** Send the notices for a judged batch, harvest labels, end the batch. */
   async function act(d, frontId, all) {
     let newLabels = [];
+    let reportSuppressed = false;
+    if (d.reports.length) {
+      const nudgeAt = selfCheckIndex(d.scope);
+      for (const rep of d.reports) {
+        const at = reportIndex(d.scope, rep.token);
+        // A report made before the guard's nudge is superseded by the rewrite: drop it, the idle notice carries the rewrite.
+        if (nudgeAt >= 0 && at >= 0 && at < nudgeAt) {
+          handledReports.add(rep.token);
+          continue;
+        }
+        await sendReport(frontId, rep);
+        if (at >= 0 && !wentOnAfter(d.scope, at)) reportSuppressed = true;
+      }
+    }
     if (d.ran.length) {
       const scgAt = selfCheckIndex(d.scope);
       const { replies, kind } = selfCheckReplies(d.scope);
@@ -520,9 +576,9 @@ export async function runWatcher(o) {
       const reply = cut ? clipReply(full, cfg.replyMaxChars, true) : lastReply;
       const scgArg = scgAt >= 0 && kind !== "none" ? ` --after ${d.scopeStart + scgAt}` : "";
       const replyCmd = cut ? `${o.replyCmd} --session ${workerId} --since ${first.token} --index ${mem.get(first.token).index} --turns ${replies.length}${scgArg}` : null;
-      if (!d.suppress) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, selfCheck: kind, watchToken }));
+      if (!d.suppress && !reportSuppressed) await send(frontId, (watchToken) => idleNotice({ workerId, name, interrupted: d.interrupted, reply, replyCmd, newLabels, selfCheck: kind, watchToken }));
     }
     if (d.missing.length) await send(frontId, (watchToken) => neverReachedNotice({ workerId, tokens: d.missing.map((t) => t.token), watchToken }));
-    return end(d.missing.length ? "never-reached" : d.suppress ? "deduped-report" : "notified", all);
+    return end(d.missing.length ? "never-reached" : d.suppress || reportSuppressed ? "deduped-report" : "notified", all);
   }
 }

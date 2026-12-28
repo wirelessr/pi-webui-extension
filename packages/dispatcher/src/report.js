@@ -5,6 +5,13 @@
  * delivered to the front from front.json. A front busy past the inline
  * deadline gets the same detached confirmer as `send` (Deviation 9), so a
  * report to a compacting front is not abandoned.
+ *
+ * While a watcher holds pending tokens for this worker, the report is handed to
+ * it instead of being delivered here: the watcher waits out the worker's
+ * self-consistency-guard check (which runs only after the worker's turn ends, so
+ * this command cannot wait for it) and delivers the report, or the rewritten
+ * idle notice when the guard rewrote the reply. Without a live watcher (no
+ * watch, --no-watch, a watcher already ended) the report is delivered now.
  */
 
 import { addLabelsToName, labelsInName } from "./labels.js";
@@ -24,7 +31,8 @@ export function reportText({ workerId, name, needsYou, summary }) {
 /**
  * @param {object} opts — {needsYou?, labels: string[], summary?}
  * @param {object} deps — env, client, readFront(), isDead(id, {fileBase, hasFile}), sessionFileExists(id),
- *   findSessionFileById(id), deliver(sessionId, text), spawnConfirmer(state, opts)
+ *   findSessionFileById(id), deliver(sessionId, text), spawnConfirmer(state, opts), now(), newToken(),
+ *   watchEnabled, registerReport({workerId, frontId, report})
  */
 export async function runReport(opts, deps) {
   const workerId = deps.env.PI_SESSION_ID;
@@ -47,7 +55,12 @@ export async function runReport(opts, deps) {
   if (!list.some((s) => s.sessionId === front.sessionId) && (await deps.isDead(front.sessionId, sessionFile(deps, front.sessionId))).dead) {
     throw new DispatchError("front_unavailable", { delivered: false, reason: "front_unavailable", frontId: front.sessionId });
   }
-  const r = await deps.deliver(front.sessionId, reportText({ workerId, name, needsYou: opts.needsYou, summary: opts.summary }));
+  const text = reportText({ workerId, name, needsYou: opts.needsYou, summary: opts.summary });
+  const token = deps.newToken();
+  if (deps.watchEnabled && (await deps.registerReport({ workerId, frontId: front.sessionId, report: { token, at: deps.now(), text } }))) {
+    return { exitCode: 0, out: { action: "reported", frontId: front.sessionId, name, deferred: true, token } };
+  }
+  const r = await deps.deliver(front.sessionId, text, { token });
   const out = { action: "reported", frontId: front.sessionId, name, delivered: r.delivered, confirmed: r.confirmed, attempts: r.attempts, token: r.token };
   if (r.reason) out.reason = r.reason;
   // The front is the target: no loss notice is possible (documented limit).

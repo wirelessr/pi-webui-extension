@@ -3,7 +3,7 @@
  *
  * `watch/<workerId>.json` = {workerId, frontId, watcherPid, watcherLstart,
  * createdAt, maxAt, sinceTokens:[{token, at, index?, sender?:{pid, lstart},
- * confirmer?:{pid, lstart}, confirmerOutcome?}]}. Every read-modify-write runs inside
+ * confirmer?:{pid, lstart}, confirmerOutcome?}], reports:[{token, at, text}]}. Every read-modify-write runs inside
  * `withLock(watch/<workerId>.lock)` (the caller's `lock(workerId, fn)`), so a
  * `send` joining and the watcher deciding to exit are serialized: a join
  * either lands before the decision (the watcher sees the token and goes on) or
@@ -74,6 +74,15 @@ export function createWatchStore(home, { fs = nodeFs } = {}) {
         return new Set();
       }
     },
+    /** The report tokens the worker's last done record lists (empty when there is none or it is unreadable). */
+    doneReports(id) {
+      try {
+        const t = JSON.parse(fs.readFileSync(watchDonePath(home, id), "utf8"))?.reports;
+        return new Set(Array.isArray(t) ? t : []);
+      } catch {
+        return new Set();
+      }
+    },
   };
 }
 
@@ -133,18 +142,41 @@ export function joinWatch(d, { workerId, frontId, entry }) {
     const cur = d.store.read(workerId);
     const maxAt = d.now() + d.maxMs;
     if (cur && !isStaleWatch(cur, d)) {
-      const kept = cur.frontId === frontId ? cur.sinceTokens : [];
-      d.store.write(workerId, { ...cur, frontId, sinceTokens: [...kept, entry], maxAt: Math.max(cur.maxAt ?? 0, maxAt) });
+      const sameFront = cur.frontId === frontId;
+      const kept = sameFront ? cur.sinceTokens : [];
+      const reports = sameFront ? (cur.reports ?? []) : [];
+      d.store.write(workerId, { ...cur, frontId, sinceTokens: [...kept, entry], reports, maxAt: Math.max(cur.maxAt ?? 0, maxAt) });
       return Number.isInteger(cur.watcherPid) ? { state: "joined", pid: cur.watcherPid } : { state: "joined" };
     }
     const handled = cur ? d.store.doneTokens(workerId) : new Set();
+    const handledReports = cur ? d.store.doneReports(workerId) : new Set();
     const kept = cur && cur.frontId === frontId ? cur.sinceTokens.filter((t) => !handled.has(t.token)) : [];
-    d.store.write(workerId, { workerId, frontId, watcherPid: null, watcherLstart: null, createdAt: d.now(), maxAt, sinceTokens: [...kept, entry] });
+    const keptReports = cur && cur.frontId === frontId ? (cur.reports ?? []).filter((r) => !handledReports.has(r.token)) : [];
+    d.store.write(workerId, { workerId, frontId, watcherPid: null, watcherLstart: null, createdAt: d.now(), maxAt, sinceTokens: [...kept, entry], reports: keptReports });
     const pid = spawnWithRetry(d, workerId);
     if (Number.isInteger(pid)) return { state: "started", pid };
     if (cur) d.store.write(workerId, cur);
     else d.store.remove(workerId);
     return { state: "failed" };
+  });
+}
+
+/**
+ * `report`, while a watcher holds pending tokens for this worker and front:
+ * append the report to the watch file so the watcher delivers it after the
+ * worker's self-check settles (and can suppress the idle notice when the report
+ * is the worker's current final report). Returns true when it was queued,
+ * false when there is no live watcher to hand it to (the caller delivers).
+ * @param {object} d — store, lock, now, pidAlive, procStart, startGraceMs
+ * @param {object} a — {workerId, frontId, report: {token, at, text}}
+ * @returns {Promise<boolean>}
+ */
+export function joinReport(d, { workerId, frontId, report }) {
+  return d.lock(workerId, async () => {
+    const cur = d.store.read(workerId);
+    if (!cur || cur.frontId !== frontId || isStaleWatch(cur, d) || !cur.sinceTokens.length) return false;
+    d.store.write(workerId, { ...cur, reports: [...(cur.reports ?? []), report] });
+    return true;
   });
 }
 
@@ -194,14 +226,15 @@ export function claimWatch(d, workerId, pid, lstart) {
  * @param {object} a — {workerId, pid, handled: Set<string>, done: () => object, frontId?}
  * @returns {Promise<{state: "continue", file: object}|{state: "exited"}|{state: "superseded"}>}
  */
-export function finishBatch(d, { workerId, pid, handled, done, frontId }) {
+export function finishBatch(d, { workerId, pid, handled, handledReports = new Set(), done, frontId }) {
   return d.lock(workerId, async () => {
     const cur = d.store.read(workerId);
     if (!cur || cur.watcherPid !== pid) return { state: "superseded" };
     if (frontId !== undefined && cur.frontId !== frontId) return { state: "continue", file: cur };
     const remaining = cur.sinceTokens.filter((t) => !handled.has(t.token));
-    if (remaining.length) {
-      const file = { ...cur, sinceTokens: remaining };
+    const remainingReports = (cur.reports ?? []).filter((r) => !handledReports.has(r.token));
+    if (remaining.length || remainingReports.length) {
+      const file = { ...cur, sinceTokens: remaining, reports: remainingReports };
       d.store.write(workerId, file);
       return { state: "continue", file };
     }

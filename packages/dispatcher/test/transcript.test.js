@@ -14,6 +14,7 @@ import {
   joinReplies,
   lastJsonObject,
   neverReachedNotice,
+  reportIndex,
   safeName,
   selfCheckIndex,
   selfCheckReplies,
@@ -21,6 +22,7 @@ import {
   timeoutNotice,
   turnReplies,
   volunteeredReport,
+  wentOnAfter,
 } from "../src/transcript.js";
 
 // Real shapes: the CLI as the preamble prints it (shQuoted path, env prefix) and
@@ -216,6 +218,18 @@ describe("a volunteered report (dedupe input)", () => {
       ["prose only", [say(`I ran ${REPORT_CMD} and got ${reportJson()}`)]],
     ];
     for (const [what, entries] of cases) assert.equal(volunteeredReport(entries), null, what);
+  });
+});
+
+describe("report position (deferred report vs the guard's nudge)", () => {
+  test("reportIndex finds the entry carrying the token; wentOnAfter sees later tool work or a user entry", () => {
+    const xs = [{ role: "user", text: "task" }, { role: "toolResult", text: '{"token":"RT"}' }, say("done")];
+    assert.equal(reportIndex(xs, "RT"), 1);
+    assert.equal(reportIndex(xs, "nope"), -1);
+    assert.equal(reportIndex([], "RT"), -1);
+    assert.equal(wentOnAfter(xs, 1), false);
+    assert.equal(wentOnAfter([...xs, call("c2", "git push")], 1), true);
+    assert.equal(wentOnAfter([...xs, { role: "user", text: "more" }], 1), true);
   });
 });
 
